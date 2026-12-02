@@ -1,3 +1,4 @@
+# 2026-12-02：升级至 Node 24 原生 Actions 版本，并新增 macOS 桌面特性编译检查以覆盖 desktop.rs / keyboard.rs
 name: CI
 
 on:
@@ -10,12 +11,11 @@ jobs:
     name: Frontend Check & Test
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      # 2026-12-02 显式指定 pnpm 与 Node 版本，避免 pnpm/action-setup@v4 因未声明版本报错
-      - uses: pnpm/action-setup@v4
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
         with:
           version: 12.6.0
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 24
           cache: pnpm
@@ -28,9 +28,24 @@ jobs:
     name: Rust Core Tests
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
+          key: ci-core
       - run: cargo test --manifest-path src-tauri/Cargo.toml --no-default-features
+
+  rust-desktop-macos:
+    name: Rust Desktop Check (macOS)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          key: ci-desktop-macos
+      - name: Prepare frontendDist placeholder
+        run: mkdir -p dist
+      - run: cargo check --manifest-path src-tauri/Cargo.toml

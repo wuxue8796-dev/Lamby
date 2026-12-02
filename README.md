@@ -1,5 +1,9 @@
 # 羊小隅 · Lamby
 
+<p align="center">
+  <strong>简体中文</strong> · <a href="./README_EN.md">English</a> · <a href="./CHANGELOG.md">更新日志</a> · <a href="https://github.com/wuxue8796-dev/Lamby/releases">下载安装包</a>
+</p>
+
 > **在一角，伴你每一天。**  
 > A local-first, low-distraction desktop companion pet built with **Tauri 2 + Rust + React + SQLite** — typing reaction, focus timer with break protection, and real-time **AI Agent task-completion bubbles** (Herdr / Codex / Gemini / CLI).
 
@@ -74,7 +78,15 @@
 
 ## 安装与运行
 
-### 环境要求
+### 直接下载安装包（推荐）
+前往 **[GitHub Releases](https://github.com/wuxue8796-dev/Lamby/releases)** 下载最新安装包：
+- **macOS（Apple Silicon / M1–M4）**：`Lamby-<版本>-macOS-arm64.dmg`
+- **macOS（Intel）**：`Lamby-<版本>-macOS-x64.dmg`
+- **Windows（64 位）**：`Lamby-<版本>-Windows-x64-setup.exe`
+
+### 从源码构建
+
+#### 环境要求
 - Node.js 22+ & `pnpm`
 - Rust stable toolchain & [Tauri 2 前置依赖](https://v2.tauri.app/start/prerequisites/)
 
@@ -123,7 +135,7 @@ pnpm package:win
 
 ```text
 Lamby/
-├── .github/                  # Issue / PR 模板与 GitHub Actions CI
+├── .github/                  # Issue / PR 模板、CI 与自动发版工作流
 ├── docs/                     # 项目演示动图与文档资源
 ├── public/pets/              # 小羊形象素材（受 ART_LICENSE.md 保护）
 ├── scripts/                  # macOS 签名与 DMG 打包脚本
@@ -139,8 +151,10 @@ Lamby/
 ├── tests/                    # Vitest 前端测试与架构守卫
 ├── AGENTS.md                 # 单一取值入口清单与工程约束
 ├── ART_LICENSE.md            # 美术素材与品牌版权声明
+├── CHANGELOG.md              # 版本更新日志
 ├── CONTRIBUTING.md           # 贡献指南
-└── LICENSE                   # GNU GPL v3.0
+├── LICENSE                   # GNU GPL v3.0
+└── README_EN.md              # 英文说明文档
 ```
 
 ---

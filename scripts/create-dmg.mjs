@@ -8,7 +8,10 @@ import { fileURLToPath } from 'node:url';
 if (process.platform !== 'darwin') throw new Error('DMG 安装包需要在 macOS 上生成。');
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const metadata = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
-const app = join(root, 'src-tauri/target/release/bundle/macos/Lamby.app');
+// 2026-12-02：支持通过 LAMBY_APP_PATH 指定多架构编译产出的 .app 路径，统一本机与 Release 工作流的 DMG 打包入口。
+const app = process.env.LAMBY_APP_PATH
+  ? resolve(process.env.LAMBY_APP_PATH)
+  : join(root, 'src-tauri/target/release/bundle/macos/Lamby.app');
 if (!existsSync(app)) throw new Error('请先运行 pnpm package 构建桌面应用。');
 const stamp = new Date().toISOString().replace(/[^0-9]/g, '');
 const output = process.argv[2] ? resolve(process.argv[2]) : join(root, 'outputs', `Lamby-${metadata.version}-${process.arch}-${stamp}.dmg`);

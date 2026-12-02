@@ -1,0 +1,145 @@
+# 2026-12-02：标签触发自动构建 macOS（Apple Silicon / Intel）与 Windows（x64）安装包并发布 GitHub Release
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-macos:
+    name: Build macOS (${{ matrix.arch }})
+    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            target: aarch64-apple-darwin
+          - arch: x64
+            target: x86_64-apple-darwin
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 12.6.0
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          key: release-${{ matrix.target }}
+      - run: pnpm install --frozen-lockfile
+      - name: Build macOS App Bundle
+        run: pnpm tauri build --bundles app --target ${{ matrix.target }}
+      - name: Sign App and Create DMG
+        shell: bash
+        run: |
+          VERSION=$(node -p "require('./package.json').version")
+          APP_PATH="src-tauri/target/${{ matrix.target }}/release/bundle/macos/Lamby.app"
+          mkdir -p release-artifacts
+          LAMBY_APP_PATH="$APP_PATH" node scripts/create-dmg.mjs "release-artifacts/Lamby-${VERSION}-macOS-${{ matrix.arch }}.dmg"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: lamby-macos-${{ matrix.arch }}
+          path: release-artifacts/*.dmg
+
+  build-windows:
+    name: Build Windows (x64)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 12.6.0
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          key: release-win-x64
+      - run: pnpm install --frozen-lockfile
+      - name: Build Windows NSIS Installer
+        run: pnpm tauri build --bundles nsis
+      - name: Stage Windows Installer
+        shell: pwsh
+        run: |
+          $version = node -p "require('./package.json').version"
+          New-Item -ItemType Directory -Force -Path release-artifacts | Out-Null
+          $installer = Get-ChildItem "src-tauri/target/release/bundle/nsis/*-setup.exe" | Select-Object -First 1
+          if (-not $installer) { throw "未找到 NSIS 安装包产物" }
+          Copy-Item $installer.FullName "release-artifacts/Lamby-$version-Windows-x64-setup.exe"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: lamby-windows-x64
+          path: release-artifacts/*.exe
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [build-macos, build-windows]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          path: release-artifacts
+          merge-multiple: true
+      - name: Generate SHA256 Checksums
+        shell: bash
+        run: |
+          cd release-artifacts
+          sha256sum Lamby-* > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+      - name: Extract Release Notes from CHANGELOG.md
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          node <<'EOF'
+          const fs = require('fs');
+          const tag = process.env.RELEASE_TAG || '';
+          const ver = tag.replace(/^v/, '');
+          const md = fs.existsSync('CHANGELOG.md') ? fs.readFileSync('CHANGELOG.md', 'utf8') : '';
+          const escaped = ver.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+          const match = md.match(new RegExp(`## \\[${escaped}\\][^\\n]*\\n([\\s\\S]*?)(?=\\n## \\[|$)`));
+          const section = match ? match[1].trim() : `羊小隅 · Lamby ${tag} 正式发布。`;
+          const body = [
+            '## 下载安装 / Download & Install',
+            '',
+            `- **macOS (Apple Silicon / M1–M4)**: \`Lamby-${ver}-macOS-arm64.dmg\``,
+            `- **macOS (Intel)**: \`Lamby-${ver}-macOS-x64.dmg\``,
+            `- **Windows (64-bit)**: \`Lamby-${ver}-Windows-x64-setup.exe\``,
+            '',
+            '> **macOS 首次打开提示**：当前安装包使用临时签名（未含 Apple Developer 公证）。如遇系统提示无法打开，请在终端执行：',
+            '> ```bash',
+            '> xattr -cr /Applications/Lamby.app',
+            '> ```',
+            '',
+            '---',
+            '',
+            section,
+          ].join('\n');
+          fs.writeFileSync('release-notes.md', body + '\n');
+          EOF
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v3
+        with:
+          name: 羊小隅 · Lamby ${{ github.ref_name }}
+          body_path: release-notes.md
+          files: |
+            release-artifacts/*.dmg
+            release-artifacts/*.exe
+            release-artifacts/SHA256SUMS.txt
