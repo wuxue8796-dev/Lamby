@@ -20,6 +20,9 @@
   <sub>Corner companion with switchable skins (Typing Sheep / Pixel Sheep / Compact Capsule) · Per-task focus timer & 10s countdown · Full-screen soft break overlay · Codex / Gemini completion bubbles</sub>
 </p>
 
+> [!NOTE]
+> **Actively Polishing**: Lamby is still in active early development — many UX details, window transitions, and cross-platform touches are continuously being refined, with regular updates on the way. Feel free to open an [Issue](https://github.com/wuxue8796-dev/Lamby/issues) if you run into rough edges or have ideas to share.
+
 ---
 
 ## Why Lamby?
@@ -167,6 +170,6 @@ Lamby uses a **dual-layer license** separating source code from original artwork
 
 ---
 
-## Maintenance Note
+## Maintenance & Ongoing Updates
 
-Lamby is shaped by daily personal use. Bug reports, cross-platform fixes, and new AI tool hook integrations are warmly welcomed (see [CONTRIBUTING.md](./CONTRIBUTING.md)), while keeping the app intentionally lightweight and calm.
+Lamby is shaped by daily personal use and is actively evolving — many interaction details and cross-platform refinements are still being polished, with new builds published regularly via [GitHub Releases](https://github.com/wuxue8796-dev/Lamby/releases). Bug reports, UX feedback, cross-platform fixes, and new AI tool hook integrations are warmly welcomed (see [CONTRIBUTING.md](./CONTRIBUTING.md)), while keeping the app intentionally lightweight and calm.

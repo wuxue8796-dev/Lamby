@@ -20,6 +20,9 @@
   <sub>桌角陪伴与双形态切换（敲键盘小羊 / 像素羊宝宝 / 待办胶囊） · 任务级专注与 10 秒倒数 · 全屏柔光休息遮罩 · Codex / Gemini 任务完成冒泡提醒</sub>
 </p>
 
+> [!NOTE]
+> **持续打磨中**：羊小隅目前仍处于早期迭代阶段，还有不少交互细节、窗口动效与跨平台体验正在陆续优化，项目会持续更新。使用中遇到任何问题或有顺手的建议，欢迎随时提 [Issue](https://github.com/wuxue8796-dev/Lamby/issues) 交流。
+
 ---
 
 ## 为什么做 Lamby？
@@ -170,6 +173,6 @@ Lamby/
 
 ---
 
-## 维护说明
+## 维护与持续更新
 
-本项目以个人日常自用体验驱动，非常欢迎提交 Bug 反馈、跨平台修复与新 AI 工具 Hook 适配 PR（详见 [CONTRIBUTING.md](./CONTRIBUTING.md)），但不会为迎合所有重度需求而牺牲轻量化和克制感。
+本项目以个人日常自用体验驱动，目前仍有不少交互细节与跨平台体验在持续打磨中，会随日常使用持续迭代更新（新版本通过 [GitHub Releases](https://github.com/wuxue8796-dev/Lamby/releases) 自动发布）。非常欢迎提交 Bug 反馈、体验建议、跨平台修复与新 AI 工具 Hook 适配 PR（详见 [CONTRIBUTING.md](./CONTRIBUTING.md)），但不会为迎合所有重度需求而牺牲轻量化和克制感。
