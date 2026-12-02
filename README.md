@@ -3,12 +3,18 @@
 > **在一角，伴你每一天。**  
 > A local-first, low-distraction desktop companion pet built with **Tauri 2 + Rust + React + SQLite** — typing reaction, focus timer with break protection, and real-time **AI Agent task-completion bubbles** (Herdr / Codex / Gemini / CLI).
 
+[![CI](https://github.com/wuxue8796-dev/Lamby/actions/workflows/ci.yml/badge.svg)](https://github.com/wuxue8796-dev/Lamby/actions/workflows/ci.yml)
 [![License: GPL v3](https://img.shields.io/badge/Code%20License-GPLv3-6F8F76.svg)](./LICENSE)
 [![Art License: All Rights Reserved](https://img.shields.io/badge/Artwork%20%26%20Brand-All%20Rights%20Reserved-E5B25D.svg)](./ART_LICENSE.md)
 [![Tech](https://img.shields.io/badge/Stack-Tauri%202%20%7C%20Rust%20%7C%20React%2019%20%7C%20SQLite-2C2E2C.svg)](#技术栈与目录结构)
 [![Platform](https://img.shields.io/badge/Platform-macOS%20%7C%20Windows-6B706B.svg)](#安装与运行)
 
-<!-- 建议后续补充 10 秒高清演示 GIF 或截图：![Lamby Demo](docs/demo.gif) -->
+<p align="center">
+  <img src="./docs/demo.gif" alt="羊小隅 Lamby 桌面陪伴、待办专注、全屏休息遮罩与 AI Agent 冒泡提醒演示" width="900" />
+</p>
+<p align="center">
+  <sub>桌角陪伴与双形态切换（敲键盘小羊 / 像素羊宝宝 / 待办胶囊） · 任务级专注与 10 秒倒数 · 全屏柔光休息遮罩 · Codex / Gemini 任务完成冒泡提醒</sub>
+</p>
 
 ---
 
@@ -118,6 +124,7 @@ pnpm package:win
 ```text
 Lamby/
 ├── .github/                  # Issue / PR 模板与 GitHub Actions CI
+├── docs/                     # 项目演示动图与文档资源
 ├── public/pets/              # 小羊形象素材（受 ART_LICENSE.md 保护）
 ├── scripts/                  # macOS 签名与 DMG 打包脚本
 ├── src/                      # React 前端界面与共享模块
