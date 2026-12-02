@@ -98,11 +98,13 @@ it('外部任务提醒气泡展示来源与跳转按钮，且不影响打字动�
   expect(state.focusAlert).toHaveBeenCalledWith('a1', 't1');
 });
 // 2026-12-01：外部提醒去除重复来源前缀并展示上下文、时间与三颗小泡泡连线；喝水气泡同样带连线。
+// 2026-12-02：使用本地时间构造 ISO 字符串，保证在 UTC（GitHub Actions）与任意本地时区下均稳定展示为 14:05。
 it('外部提醒气泡去重来源前缀并展示上下文与小泡泡连线', async () => {
   const { container } = render(<App />);
   await act(async () => {});
+  const localAlertTime = new Date(2026, 11, 1, 14, 5, 0).toISOString();
   act(() => state.listeners.get('external-alerts')?.([
-    { id: 'g1', source: 'gemini', status: 'done', title: 'Gemini 任务已完成', body: '已修复权限与连线样式', context: 'Lamby · t6', terminalId: 't6', createdAt: '2026-12-01T14:05:00+08:00' },
+    { id: 'g1', source: 'gemini', status: 'done', title: 'Gemini 任务已完成', body: '已修复权限与连线样式', context: 'Lamby · t6', terminalId: 't6', createdAt: localAlertTime },
   ]));
   expect(screen.getByText('Gemini')).toBeTruthy();
   expect(screen.getByText('任务已完成')).toBeTruthy();
