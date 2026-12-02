@@ -12,6 +12,7 @@
 [![Art License: All Rights Reserved](https://img.shields.io/badge/Artwork%20%26%20Brand-All%20Rights%20Reserved-E5B25D.svg)](./ART_LICENSE.md)
 [![Tech](https://img.shields.io/badge/Stack-Tauri%202%20%7C%20Rust%20%7C%20React%2019%20%7C%20SQLite-2C2E2C.svg)](#tech-stack--project-structure)
 [![Platform](https://img.shields.io/badge/Platform-macOS%20%7C%20Windows-6B706B.svg)](#installation--development)
+[![LINUX DO](https://img.shields.io/badge/Community-LINUX%20DO-2C2E2C.svg)](https://linux.do/)
 
 <p align="center">
   <img src="./docs/demo.gif" alt="Lamby desktop companion, focus timer, full-screen break overlay, and AI Agent completion bubbles demo" width="900" />

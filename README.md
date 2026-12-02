@@ -12,6 +12,7 @@
 [![Art License: All Rights Reserved](https://img.shields.io/badge/Artwork%20%26%20Brand-All%20Rights%20Reserved-E5B25D.svg)](./ART_LICENSE.md)
 [![Tech](https://img.shields.io/badge/Stack-Tauri%202%20%7C%20Rust%20%7C%20React%2019%20%7C%20SQLite-2C2E2C.svg)](#技术栈与目录结构)
 [![Platform](https://img.shields.io/badge/Platform-macOS%20%7C%20Windows-6B706B.svg)](#安装与运行)
+[![LINUX DO](https://img.shields.io/badge/Community-LINUX%20DO-2C2E2C.svg)](https://linux.do/)
 
 <p align="center">
   <img src="./docs/demo.gif" alt="羊小隅 Lamby 桌面陪伴、待办专注、全屏休息遮罩与 AI Agent 冒泡提醒演示" width="900" />
@@ -176,3 +177,5 @@ Lamby/
 ## 维护与持续更新
 
 本项目以个人日常自用体验驱动，目前仍有不少交互细节与跨平台体验在持续打磨中，会随日常使用持续迭代更新（新版本通过 [GitHub Releases](https://github.com/wuxue8796-dev/Lamby/releases) 自动发布）。非常欢迎提交 Bug 反馈、体验建议、跨平台修复与新 AI 工具 Hook 适配 PR（详见 [CONTRIBUTING.md](./CONTRIBUTING.md)），但不会为迎合所有重度需求而牺牲轻量化和克制感。
+
+同时感谢开源技术社区 [LINUX DO](https://linux.do/) 的交流与支持。
