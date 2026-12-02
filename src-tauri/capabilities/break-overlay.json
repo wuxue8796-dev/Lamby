@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "break-overlay",
+  "description": "Lamby 全屏休息遮罩窗口的最小必要权限（2026-12-01）",
+  "windows": ["break-overlay-*"],
+  "permissions": ["core:default"]
+}

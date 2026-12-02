@@ -1,0 +1,15 @@
+// 2026-11-30：仅开发时显式开启的只读视觉预览，不模拟保存或后台计时。
+import type { Snapshot, Skin } from './types';
+export function previewSnapshot(skin: Skin = 'bongo'): Snapshot {
+  return {
+    routines:{plans:[],days:[]},reminder:null,
+    vocabulary:{words:[{id:'habit',normalized:'habit',draft:{text:'habit',meaning:'习惯',example:'A small habit can make a difference.',tag:'日常'},stage:0,dueAt:'2026-11-30T09:00:00+08:00',createdAt:'2026-11-30T09:00:00+08:00',archived:false}],due:['habit'],history:[],preferences:{enabled:true,intervalMinutes:120,start:'09:00',end:'21:00',dailyLimit:3,batchSize:5},reviewedToday:0,learned:0},
+    today: '2026-11-30', settings: { skin, compactMode: 'pet', alwaysOnTop: true, hydrationEnabled: true, hydrationIntervalMinutes: 45, hydrationStart: '09:00', hydrationEnd: '18:00', weekdaysOnly: true, deferDuringFocus: true, focusMinutes: 25, breakMinutes: 5, keyboardReaction: false, notificationsEnabled: false, focusEndAction: 'none' },
+    tasks: [
+      { id: 'preview-1', title: '整理今天要做的事', plannedDate: '2026-11-30', important: true, note: '', repeatRule: 'none', ruleId: null, completedAt: null, completedDate: null, archived: false, createdAt: '2026-11-30T09:00:00+08:00', focusSeconds: 1500 },
+      { id: 'preview-2', title: '给自己留一点专注时间', plannedDate: '2026-11-30', important: false, note: '', repeatRule: 'none', ruleId: null, completedAt: null, completedDate: null, archived: false, createdAt: '2026-11-30T09:01:00+08:00', focusSeconds: 0 },
+    ], archivedTasks: [], views: { today: ['preview-1', 'preview-2'], week: ['preview-1', 'preview-2'], upcoming: [], inbox: [], done: [] },
+    focus: null, focusEndPrompt: null, hydration: { pending: false, nextAt: '2026-11-30T11:45:00+08:00', paused: false },
+    stats: { completedTasks: 0, focusSeconds: 1500, waterCount: 2 }, dailyNote: '',
+  };
+}

@@ -1,0 +1,36 @@
+# 2026-12-01：开源仓库忽略规则——排除依赖、构建产物、安装包、原始大素材与本机调试痕迹。
+
+# 依赖与构建产物
+node_modules/
+dist/
+build/
+src-tauri/target/
+src-tauri/gen/schemas/
+
+# 本地打包输出与临时目录（安装包请发布到 GitHub Releases）
+outputs/
+work/
+
+# 本地调试数据库、环境变量与系统垃圾文件
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
+.env
+.env.*
+!.env.example
+.DS_Store
+Thumbs.db
+*.log
+
+# 根目录原始设计草稿与重复原图（正式素材统一位于 public/pets/ 与 src-tauri/icons/）
+/lamby.tiff
+/lamby water.png
+/lamby_*.png
+/app-icon.svg
+/prototype.html
+/UI_UX_设计方案.md
+
+# 本地 AI 开发记忆与待手动清理的历史回滚残留文件
+.knowledge/
+/src/lib/cursor.ts
+/tests/cursor-layout.test.tsx

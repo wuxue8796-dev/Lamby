@@ -1,0 +1,300 @@
+// 2026-11-30：验证任务动作、两套形象、专注控制，覆盖真实交互而非实现细节。
+import React from 'react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { TaskPanel } from '../src/components/TaskPanel';
+import { FocusBar } from '../src/components/FocusBar';
+import { SettingsPanel } from '../src/components/SettingsPanel';
+import { BreakOverlay } from '../src/components/BreakOverlay';
+import { previewSnapshot } from '../src/lib/preview';
+import { duration, timer } from '../src/lib/format';
+const apiMocks = vi.hoisted(() => ({
+  integrationStatus: {
+    config: { enabled: true, herdrWatch: true, customHerdrBin: '', customCodexConfig: '', customGeminiHooks: '' },
+    notifyScript: '/mock/bin/lamby-notify',
+    herdrBin: '/mock/bin/herdr-app',
+    herdrRunning: true,
+    codexConfigPath: '/mock/.codex/config.toml',
+    codexDetected: true,
+    codexConnected: false,
+    geminiHooksPath: '/mock/.gemini/config/hooks.json',
+    geminiDetected: true,
+    geminiConnected: false,
+  },
+  setToolIntegration: vi.fn(),
+  sendTestExternalAlert: vi.fn().mockResolvedValue([]),
+  previewBreakOverlay: vi.fn().mockResolvedValue(undefined),
+  closeBreakOverlay: vi.fn().mockResolvedValue(undefined),
+  dispatch: vi.fn().mockResolvedValue(undefined),
+  overlaySnapshot: null as ReturnType<typeof previewSnapshot> | null,
+}));
+vi.mock('../src/lib/api', () => ({
+  keyboardPermission: async () => false,
+  backup: vi.fn(),
+  getIntegrations: async () => apiMocks.integrationStatus,
+  saveIntegrationConfig: async (config: typeof apiMocks.integrationStatus.config) => ({ ...apiMocks.integrationStatus, config }),
+  setToolIntegration: (tool: 'codex' | 'gemini', connect: boolean) => apiMocks.setToolIntegration(tool, connect),
+  sendTestExternalAlert: async () => { apiMocks.sendTestExternalAlert(); return []; },
+  previewBreakOverlay: async () => { await apiMocks.previewBreakOverlay(); },
+  closeBreakOverlay: async () => { await apiMocks.closeBreakOverlay(); },
+  getSnapshot: async () => apiMocks.overlaySnapshot ?? previewSnapshot(),
+  onEvent: async () => () => {},
+  dispatch: async (action: unknown) => apiMocks.dispatch(action),
+}));
+afterEach(cleanup);
+describe('任务与共享数据', () => {
+  it('快速新增提交当前视图日期，成功后清空输入', async () => {
+    const send = vi.fn().mockResolvedValue(true);
+    render(<TaskPanel view="today" onViewChange={vi.fn()} snapshot={previewSnapshot()} send={send} busy={false} onFocus={vi.fn()} />);
+    const input = screen.getByLabelText('快速新增任务');
+    await userEvent.type(input, '把事情记下来{Enter}');
+    expect(send).toHaveBeenCalledWith({ op: 'create_task', draft: { title: '把事情记下来', plannedDate: '2026-11-30', important: false, note: '', repeatRule: 'none' } });
+    expect((input as HTMLInputElement).value).toBe('');
+  });
+  it('待安排视图新增不强行填入今天', async () => {
+    const send = vi.fn().mockResolvedValue(true);
+    render(<TaskPanel view="inbox" onViewChange={vi.fn()} snapshot={previewSnapshot()} send={send} busy={false} onFocus={vi.fn()} />);
+    await userEvent.type(screen.getByLabelText('快速新增任务'), '以后做{Enter}');
+    expect(send.mock.calls[0][0].draft.plannedDate).toBeNull();
+  });
+  it('任务标题按文本显示，勾选通过后端入口', async () => {
+    const snapshot = previewSnapshot(); snapshot.tasks[0].title = '<img src=x onerror=alert(1)>';
+    const send = vi.fn().mockResolvedValue(true);
+    const { container } = render(<TaskPanel view="today" onViewChange={vi.fn()} snapshot={snapshot} send={send} busy={false} onFocus={vi.fn()} />);
+    expect(container.querySelector('img')).toBeNull();
+    await userEvent.click(screen.getByLabelText('完成：<img src=x onerror=alert(1)>'));
+    expect(send).toHaveBeenCalledWith({ op: 'toggle_task', id: 'preview-1' });
+  });
+  it('设置中保留两套可切换形象，切换不修改任务', async () => {
+    const send = vi.fn().mockResolvedValue(true); const snapshot = previewSnapshot();
+    render(<SettingsPanel snapshot={snapshot} send={send} onSnapshot={vi.fn()} onError={vi.fn()} />);
+    expect(screen.getByText('像素羊宝宝')).toBeTruthy(); expect(screen.getByText('敲键盘小羊')).toBeTruthy();
+    await userEvent.click(screen.getByText('像素羊宝宝'));
+    expect(send).toHaveBeenCalledWith({ op: 'save_settings', settings: { ...snapshot.settings, skin: 'pixel' } });
+    expect(snapshot.tasks.length).toBe(2);
+  });
+  it('误归档任务可从设置恢复', async () => {
+    const snapshot = previewSnapshot(); snapshot.archivedTasks = [{ ...snapshot.tasks[0], archived: true }];
+    const send = vi.fn().mockResolvedValue(true);
+    render(<SettingsPanel snapshot={snapshot} send={send} onSnapshot={vi.fn()} onError={vi.fn()} />);
+    await userEvent.click(screen.getByText('已归档任务（1）'));
+    await userEvent.click(screen.getByText('恢复'));
+    expect(send).toHaveBeenCalledWith({ op: 'restore_task', id: 'preview-1' });
+  });
+  // 2026-12-01：主列表卡片右侧新增编辑入口，编辑页保留标记重要、待安排、归档并使用统一返回头。
+  it('待办主列表卡片右侧提供编辑按钮，点击可进入含标记重要与归档的完整编辑页', async () => {
+    render(<TaskPanel view="today" onViewChange={vi.fn()} snapshot={previewSnapshot()} send={vi.fn().mockResolvedValue(true)} busy={false} onFocus={vi.fn()} />);
+    await userEvent.click(screen.getByRole('button', { name: '编辑：整理今天要做的事' }));
+    expect(screen.getByRole('button', { name: '编辑这件事' })).toBeTruthy();
+    expect(screen.getByLabelText(/标记为重要/)).toBeTruthy();
+    expect(screen.getByRole('button', { name: '先放进待安排' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: '归档' })).toBeTruthy();
+    expect(screen.queryByLabelText('关闭编辑')).toBeNull();
+  });
+  // 2026-12-01：任务编辑支持独立专注时长、独立休息时长、专注结束方式与每年（纪念日）提前提醒（自动预填前一天 17:00）。
+  it('任务编辑可设独立专注时长、休息时长、锁屏模式，并一键设每年纪念日前一天 17:00 提醒', async () => {
+    const send = vi.fn().mockResolvedValue(true);
+    render(<TaskPanel view="today" onViewChange={vi.fn()} snapshot={previewSnapshot()} send={send} busy={false} onFocus={vi.fn()} />);
+    await userEvent.click(screen.getByRole('button', { name: '更多任务选项' }));
+    await userEvent.type(screen.getByLabelText('任务标题'), '测试专注');
+    await userEvent.type(screen.getByLabelText('任务专注分钟'), '15');
+    await userEvent.type(screen.getByLabelText('任务休息分钟'), '8');
+    await userEvent.selectOptions(screen.getByLabelText('任务专注结束方式'), 'lock_screen');
+    await userEvent.click(screen.getByRole('button', { name: '保存' }));
+    expect(send).toHaveBeenCalledWith({
+      op: 'create_task',
+      draft: {
+        title: '测试专注',
+        plannedDate: '2026-11-30',
+        important: false,
+        note: '',
+        repeatRule: 'none',
+        focusMinutes: 15,
+        breakMinutes: 8,
+        focusEndAction: 'lock_screen',
+        calendar: null,
+        lunarMonth: null,
+        lunarDay: null,
+        remindDaysBefore: null,
+        remindTime: null,
+      },
+    });
+  });
+  // 2026-12-01：日程与纪念视图支持一键添加阴历生日/阳历纪念日，保存后自动定位到「日程与纪念」，今日页也提供直达条。
+  it('支持阴历生日设置与保存后自动跳转日程与纪念，今日页展示直达条', async () => {
+    const send = vi.fn().mockResolvedValue(true);
+    const onViewChange = vi.fn();
+    render(<TaskPanel view="upcoming" onViewChange={onViewChange} snapshot={previewSnapshot()} send={send} busy={false} onFocus={vi.fn()} />);
+    await userEvent.click(screen.getByRole('button', { name: '＋ 添加节日 / 纪念日' }));
+    expect((screen.getByLabelText('提前提醒') as HTMLSelectElement).value).toBe('1');
+    expect((screen.getByLabelText('提醒时间') as HTMLInputElement).value).toBe('17:00');
+    await userEvent.click(screen.getByRole('button', { name: '阴历（农历）' }));
+    await userEvent.selectOptions(screen.getByLabelText('阴历月份'), '12');
+    await userEvent.selectOptions(screen.getByLabelText('阴历日期'), '23');
+    await userEvent.type(screen.getByLabelText('任务标题'), '妈妈阴历生日');
+    await userEvent.click(screen.getByRole('button', { name: '保存' }));
+    expect(send).toHaveBeenCalledWith({
+      op: 'create_task',
+      draft: {
+        title: '妈妈阴历生日',
+        plannedDate: '2026-11-30',
+        important: true,
+        note: '',
+        repeatRule: 'yearly',
+        focusMinutes: null,
+        breakMinutes: null,
+        focusEndAction: null,
+        calendar: 'lunar',
+        lunarMonth: 12,
+        lunarDay: 23,
+        remindDaysBefore: 1,
+        remindTime: '17:00',
+      },
+    });
+    expect(onViewChange).toHaveBeenCalledWith('upcoming');
+
+    cleanup();
+    const snap = previewSnapshot();
+    snap.tasks.push({
+      id: 'lunar-1',
+      title: '妈妈阴历生日',
+      plannedDate: '2027-01-30',
+      important: true,
+      note: '',
+      repeatRule: 'yearly',
+      ruleId: null,
+      completedAt: null,
+      completedDate: null,
+      archived: false,
+      createdAt: '2026-11-30T10:00:00+08:00',
+      focusSeconds: 0,
+      calendar: 'lunar',
+      lunarMonth: 12,
+      lunarDay: 23,
+      remindDaysBefore: 1,
+      remindTime: '17:00',
+    });
+    snap.views.upcoming = ['lunar-1'];
+    const jumpView = vi.fn();
+    render(<TaskPanel view="today" onViewChange={jumpView} snapshot={snap} send={vi.fn().mockResolvedValue(true)} busy={false} onFocus={vi.fn()} />);
+    await userEvent.click(screen.getByRole('button', { name: /节日与纪念（1）· 妈妈阴历生日/ }));
+    expect(jumpView).toHaveBeenCalledWith('upcoming');
+  });
+  // 2026-12-01：跨应用打字已开启但输入监控未生效时，提示用户移除旧授权后重加。
+  it('开启跨应用打字但输入监控未生效时显示恢复指引', async () => {
+    const snapshot = previewSnapshot();
+    snapshot.settings.keyboardReaction = true;
+    render(<SettingsPanel snapshot={snapshot} send={vi.fn().mockResolvedValue(true)} onSnapshot={vi.fn()} onError={vi.fn()} />);
+    expect(await screen.findByText(/选中 Lamby 点「-」移除再重新添加/)).toBeTruthy();
+  });
+  // 2026-12-01：设置页展示动态探测路径，支持一键接入 Codex/Gemini 与发测试提醒。
+  it('外部任务提醒区块展示动态探测路径，支持一键接入与发送测试提醒', async () => {
+    apiMocks.setToolIntegration.mockResolvedValue({ ...apiMocks.integrationStatus, codexConnected: true });
+    render(<SettingsPanel snapshot={previewSnapshot()} send={vi.fn().mockResolvedValue(true)} onSnapshot={vi.fn()} onError={vi.fn()} />);
+    expect(await screen.findByText('/mock/.codex/config.toml')).toBeTruthy();
+    await userEvent.click(screen.getAllByRole('button', { name: '一键接入' })[0]);
+    expect(apiMocks.setToolIntegration).toHaveBeenCalledWith('codex', true);
+    await userEvent.click(screen.getByRole('button', { name: '发条测试提醒' }));
+    expect(apiMocks.sendTestExternalAlert).toHaveBeenCalled();
+  });
+  // 2026-12-01：设置页支持选择“全屏休息遮罩”与“强制系统锁屏”，遮罩模式提供预览入口。
+  it('设置页支持切换专注结束方式并预览全屏休息遮罩', async () => {
+    const send = vi.fn().mockResolvedValue(true);
+    const snapshot = previewSnapshot();
+    render(<SettingsPanel snapshot={snapshot} send={send} onSnapshot={vi.fn()} onError={vi.fn()} />);
+    const select = screen.getByLabelText('专注结束时');
+    await userEvent.selectOptions(select, 'overlay');
+    expect(screen.getByText(/全屏柔光遮罩进入休息倒计时/)).toBeTruthy();
+    await userEvent.click(screen.getByRole('button', { name: '预览遮罩' }));
+    expect(apiMocks.previewBreakOverlay).toHaveBeenCalled();
+    await userEvent.selectOptions(select, 'lock_screen');
+    expect(screen.getByText(/自动锁定电脑屏幕/)).toBeTruthy();
+    await userEvent.click(screen.getByRole('button', { name: '保存设置' }));
+    expect(send).toHaveBeenCalledWith({
+      op: 'save_settings',
+      settings: { ...snapshot.settings, focusEndAction: 'lock_screen' },
+    });
+  });
+});
+describe('专注状态', () => {
+  // 2026-12-01：极简小沙漏 + 悬停约剩分钟数展示，并验证专注结束卡内一体化倒计时交互。
+  it('专注条以小沙漏与约剩分钟数展示，不重建计时器并显示到点锁屏提示', () => {
+    const send = vi.fn().mockResolvedValue(true);
+    const { container } = render(<FocusBar skin="pixel" busy={false} onOpen={vi.fn()} send={send} defaultFocusEndAction="none" focus={{ id: 's', taskId: 't', title: '专注任务', kind: 'focus', phase: 'running', plannedSeconds: 1500, elapsedSeconds: 10, interrupted: false, recorded: false, endAction: 'lock_screen' }} />);
+    expect(container.querySelector('.ft-hourglass-btn svg')).toBeTruthy();
+    expect(screen.getByLabelText('剩余时间').textContent).toBe('约 25m');
+    expect(screen.getByText('专注中 · 到点锁屏')).toBeTruthy();
+    fireEvent.click(screen.getByLabelText('暂停专注'));
+    expect(send).toHaveBeenCalledWith({ op: 'pause_focus' });
+  });
+  it('专注结束倒数融合在专注卡内部，支持先不休、立即休息、延后 5m 与完成任务', () => {
+    const send = vi.fn().mockResolvedValue(true);
+    render(
+      <FocusBar
+        skin="bongo"
+        busy={false}
+        onOpen={vi.fn()}
+        send={send}
+        defaultFocusEndAction="overlay"
+        focus={{ id: 's', taskId: 't', title: '测试专注', kind: 'focus', phase: 'finished', plannedSeconds: 60, elapsedSeconds: 60, interrupted: false, recorded: true, endAction: 'overlay' }}
+        focusEndPrompt={{ mode: 'overlay', remainingSeconds: 6, taskTitle: '测试专注' }}
+      />,
+    );
+    expect(screen.getByText('专注完成啦 · 准备休息')).toBeTruthy();
+    expect(screen.getByLabelText('剩余时间').textContent).toBe('已完成');
+    expect(screen.getByText(/秒后进入全屏休息/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '先不休' }));
+    expect(send).toHaveBeenCalledWith({ op: 'dismiss_focus_end_prompt' });
+    fireEvent.click(screen.getByRole('button', { name: '立即休息' }));
+    expect(send).toHaveBeenCalledWith({ op: 'trigger_focus_end_now' });
+    fireEvent.click(screen.getByRole('button', { name: '延后 5m' }));
+    expect(send).toHaveBeenCalledWith({ op: 'extend_focus', minutes: 5 });
+    fireEvent.click(screen.getByRole('button', { name: '完成任务' }));
+    expect(send).toHaveBeenCalledWith({ op: 'complete_focused_task' });
+  });
+  // 2026-12-01：专注卡片主体支持拖拽移至屏幕角落，但不拦截右侧暂停/停止控制按钮点击。
+  it('专注卡片主体响应拖拽移动，控制按钮不触发拖拽', () => {
+    const onDragStart = vi.fn();
+    render(
+      <FocusBar
+        skin="bongo"
+        busy={false}
+        onOpen={vi.fn()}
+        onDragStart={onDragStart}
+        send={vi.fn().mockResolvedValue(true)}
+        focus={{ id: 's', taskId: 't', title: '拖拽测试', kind: 'focus', phase: 'running', plannedSeconds: 1500, elapsedSeconds: 10, interrupted: false, recorded: false }}
+      />,
+    );
+    fireEvent.pointerDown(screen.getByLabelText('暂停专注'), { button: 0 });
+    expect(onDragStart).not.toHaveBeenCalled();
+    fireEvent.pointerDown(screen.getByText('拖拽测试'), { button: 0 });
+    expect(onDragStart).toHaveBeenCalledTimes(1);
+  });
+  it('时间与小于一分钟的记录显示正确', () => { expect(timer(-1)).toBe('00:00'); expect(timer(1500)).toBe('25:00'); expect(duration(2)).toBe('2s'); });
+  // 2026-12-01：全屏休息遮罩展示后端休息倒计时，并支持长按 3 秒紧急退出。
+  it('全屏休息遮罩支持长按 3 秒紧急退出', async () => {
+    vi.useFakeTimers();
+    try {
+      const snap = previewSnapshot('bongo');
+      snap.focus = { id: 'b1', taskId: null, title: '休息一下，伸个懒腰', kind: 'break', phase: 'running', plannedSeconds: 300, elapsedSeconds: 30, interrupted: false, recorded: false };
+      apiMocks.overlaySnapshot = snap;
+      apiMocks.dispatch.mockClear();
+      apiMocks.closeBreakOverlay.mockClear();
+      render(<BreakOverlay />);
+      await vi.waitFor(() => expect(screen.getByLabelText('休息剩余时间').textContent).toBe('04:30'));
+      const btn = screen.getByRole('button', { name: /长按 3 秒紧急退出/ });
+      fireEvent.pointerDown(btn);
+      vi.advanceTimersByTime(1500);
+      fireEvent.pointerUp(btn);
+      expect(apiMocks.dispatch).not.toHaveBeenCalled();
+      fireEvent.pointerDown(btn);
+      await vi.advanceTimersByTimeAsync(3100);
+      expect(apiMocks.dispatch).toHaveBeenCalledWith({ op: 'stop_focus' });
+      expect(apiMocks.closeBreakOverlay).toHaveBeenCalled();
+    } finally {
+      apiMocks.overlaySnapshot = null;
+      vi.useRealTimers();
+    }
+  });
+});

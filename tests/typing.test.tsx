@@ -1,0 +1,141 @@
+// 2026-11-30：回归验证 HTML 的窗口内打字效果，以及跨应用事件和专注形态。
+import React from 'react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import App from '../src/App';
+import { previewSnapshot } from '../src/lib/preview';
+import type { Snapshot } from '../src/lib/types';
+const state = vi.hoisted(() => ({
+  snapshot: null as Snapshot | null,
+  listeners: new Map<string, (value: unknown) => void>(),
+  focusAlert: vi.fn().mockResolvedValue([]),
+  dismissAlert: vi.fn().mockResolvedValue([]),
+  dispatched: vi.fn(),
+}));
+vi.mock('../src/lib/api', () => ({
+  desktop: false, preview: false,
+  getSnapshot: async () => state.snapshot,
+  dispatch: async (action: unknown) => { state.dispatched(action); return state.snapshot; },
+  onEvent: async (name: string, handler: (value: unknown) => void) => {
+    state.listeners.set(name, handler);
+    return () => { if (state.listeners.get(name) === handler) state.listeners.delete(name); };
+  },
+  layout: async () => {}, keyboardPermission: async () => false, backup: async () => null,
+  getExternalAlerts: async () => [],
+  dismissExternalAlert: async (id: string) => { state.dismissAlert(id); return []; },
+  focusExternalAlert: async (id: string, tid: string) => { state.focusAlert(id, tid); return []; },
+}));
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+  vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
+  vi.spyOn(document, 'hasFocus').mockReturnValue(false);
+  state.snapshot = previewSnapshot('bongo'); state.listeners.clear();
+});
+afterEach(() => { cleanup(); vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+async function mount() { await act(async () => { render(<App />); }); }
+function frame() { return screen.getByRole('img', { name: '敲键盘小羊' }).getAttribute('src'); }
+it('跨应用开关关闭时，窗口内打字仍左右交替并在停下后归位', async () => {
+  await mount();
+  fireEvent.keyDown(window, { key: 'a', code: 'KeyA' }); expect(frame()).toBe('/pets/lamby_tapL.png');
+  act(() => vi.advanceTimersByTime(50));
+  fireEvent.keyDown(window, { key: 'b', code: 'KeyB' }); expect(frame()).toBe('/pets/lamby_tapR.png');
+  act(() => vi.advanceTimersByTime(160)); expect(frame()).toBe('/pets/lamby_idle.png');
+});
+it('在待办输入框中输入，也会驱动小羊敲键盘', async () => {
+  await mount(); fireEvent.click(screen.getByRole('button', { name: '小羊：展开或收起待办' }));
+  fireEvent.keyDown(screen.getByLabelText('快速新增任务'), { key: 'a', code: 'KeyA' });
+  expect(frame()).toBe('/pets/lamby_tapL.png');
+});
+it('开启跨应用联动后，原生敲击事件驱动动画', async () => {
+  state.snapshot!.settings.keyboardReaction = true; await mount();
+  act(() => state.listeners.get('typing-pulse')?.(null));
+  expect(frame()).toBe('/pets/lamby_tapL.png');
+});
+it('跨应用开关关闭时，不响应原生敲击事件', async () => {
+  await mount(); act(() => state.listeners.get('typing-pulse')?.(null));
+  expect(frame()).toBe('/pets/lamby_idle.png');
+});
+it('窗口有焦点时，不把同一次本地和原生按键算成两次', async () => {
+  state.snapshot!.settings.keyboardReaction = true;
+  vi.mocked(document.hasFocus).mockReturnValue(true); await mount();
+  act(() => state.listeners.get('typing-pulse')?.(null));
+  expect(frame()).toBe('/pets/lamby_idle.png');
+  fireEvent.keyDown(window, { key: 'a', code: 'KeyA' });
+  expect(frame()).toBe('/pets/lamby_tapL.png');
+});
+it('专注形态中的小羊同样响应打字', async () => {
+  state.snapshot!.focus = { id: 'focus', taskId: 'preview-1', title: '正在专注', kind: 'focus', phase: 'running', plannedSeconds: 1500, elapsedSeconds: 10, interrupted: false, recorded: false };
+  await mount(); fireEvent.keyDown(window, { key: 'a', code: 'KeyA' });
+  expect(frame()).toBe('/pets/lamby_tapL.png');
+  expect(screen.getByLabelText('剩余时间').textContent).toBe('约 25m');
+});
+// 2026-12-01：喝水提醒待确认时不能锁死静态端水杯姿势，打字仍应触发敲键盘，停手后恢复端水杯。
+it('喝水提醒待确认时打字仍驱动敲键盘，停手后恢复端水杯', async () => {
+  state.snapshot!.hydration.pending = true;
+  state.snapshot!.settings.keyboardReaction = true;
+  await mount();
+  expect(frame()).toBe('/pets/lamby_cup.png');
+  act(() => state.listeners.get('typing-pulse')?.(null));
+  expect(frame()).toBe('/pets/lamby_tapL.png');
+  act(() => vi.advanceTimersByTime(160));
+  expect(frame()).toBe('/pets/lamby_cup.png');
+});
+// 2026-12-01：外部任务提醒气泡支持跳转分屏与消除，且不阻塞打字敲击。
+it('外部任务提醒气泡展示来源与跳转按钮，且不影响打字动画', async () => {
+  state.snapshot!.settings.keyboardReaction = true;
+  await mount();
+  act(() => state.listeners.get('external-alerts')?.([
+    { id: 'a1', source: 'herdr', status: 'done', title: 'Codex 任务已完成', body: 'Lamby · build', context: 'Lamby · t1', terminalId: 't1', createdAt: '2026-12-01T14:00:00+08:00' },
+  ]));
+  expect(screen.getByText('Herdr')).toBeTruthy();
+  expect(screen.getByText('Codex 任务已完成')).toBeTruthy();
+  expect(screen.getByText('Lamby · build')).toBeTruthy();
+  expect(screen.getByText(/Lamby · t1/)).toBeTruthy();
+  act(() => vi.advanceTimersByTime(520));
+  act(() => state.listeners.get('typing-pulse')?.(null));
+  expect(frame()).toBe('/pets/lamby_tapL.png');
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: '去看看' })); });
+  expect(state.focusAlert).toHaveBeenCalledWith('a1', 't1');
+});
+// 2026-12-01：外部提醒去除重复来源前缀并展示上下文、时间与三颗小泡泡连线；喝水气泡同样带连线。
+it('外部提醒气泡去重来源前缀并展示上下文与小泡泡连线', async () => {
+  const { container } = render(<App />);
+  await act(async () => {});
+  act(() => state.listeners.get('external-alerts')?.([
+    { id: 'g1', source: 'gemini', status: 'done', title: 'Gemini 任务已完成', body: '已修复权限与连线样式', context: 'Lamby · t6', terminalId: 't6', createdAt: '2026-12-01T14:05:00+08:00' },
+  ]));
+  expect(screen.getByText('Gemini')).toBeTruthy();
+  expect(screen.getByText('任务已完成')).toBeTruthy();
+  expect(screen.queryByText('Gemini 任务已完成')).toBeNull();
+  expect(screen.getByText('Lamby · t6 · 14:05')).toBeTruthy();
+  expect(container.querySelectorAll('.bubble-trail i').length).toBe(3);
+
+  state.snapshot!.hydration.pending = true;
+  await act(async () => { state.listeners.get('snapshot')?.({ ...state.snapshot! }); });
+  expect(screen.getByText('喝口水吧')).toBeTruthy();
+  expect(container.querySelectorAll('.bubble-trail i').length).toBe(3);
+});
+// 2026-12-01：专注结束 10 秒倒数预告气泡优先展示，并支持延后 5 分钟、立即锁屏与跳过。
+it('专注结束预告气泡展示倒数并派发延后、立即触发与跳过动作', async () => {
+  state.dispatched.mockClear();
+  state.snapshot!.focusEndPrompt = { mode: 'lock_screen', remainingSeconds: 8, taskTitle: '写接口文档' };
+  await mount();
+  expect(screen.getByText('8 秒后强制锁屏')).toBeTruthy();
+  expect(screen.getByText('写接口文档')).toBeTruthy();
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: '延后 5 分钟' })); });
+  expect(state.dispatched).toHaveBeenCalledWith({ op: 'extend_focus', minutes: 5 });
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: '立即锁屏' })); });
+  expect(state.dispatched).toHaveBeenCalledWith({ op: 'trigger_focus_end_now' });
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: '跳过' })); });
+  expect(state.dispatched).toHaveBeenCalledWith({ op: 'dismiss_focus_end_prompt' });
+});
+// 2026-12-01：专注卡可见且专注完成时，倒计时融合在专注卡内部，不再叠放上方独立预告气泡。
+it('专注卡展示完成状态时，卡内融合倒计时且不重复渲染上方预告气泡', async () => {
+  state.snapshot!.focus = { id: 'focus', taskId: 'preview-1', title: '测试专注', kind: 'focus', phase: 'finished', plannedSeconds: 60, elapsedSeconds: 60, interrupted: false, recorded: true, endAction: 'overlay' };
+  state.snapshot!.focusEndPrompt = { mode: 'overlay', remainingSeconds: 3, taskTitle: '测试专注' };
+  const { container } = render(<App />);
+  await act(async () => {});
+  expect(container.querySelector('.focus-end-bubble')).toBeNull();
+  expect(container.querySelector('.fc-countdown-box')).toBeTruthy();
+  expect(screen.getByText('专注完成啦 · 准备休息')).toBeTruthy();
+});

@@ -1,0 +1,5 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "main", "description": "Lamby 单窗口的最小必要权限（2026-11-30）", "windows": ["main"],
+  "permissions": ["core:default", "core:window:allow-start-dragging", "core:window:allow-show", "core:window:allow-hide", "dialog:allow-open", "dialog:allow-save", "notification:default"]
+}

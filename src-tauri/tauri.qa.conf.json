@@ -1,0 +1,23 @@
+{
+  "productName": "Lamby QA",
+  "identifier": "com.lamby.desktop.qa",
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "Lamby QA · 验证环境",
+        "width": 176,
+        "height": 150,
+        "visible": true,
+        "transparent": true,
+        "decorations": false,
+        "shadow": false,
+        "resizable": false,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "visibleOnAllWorkspaces": true,
+        "backgroundColor": "#00000000"
+      }
+    ]
+  }
+}

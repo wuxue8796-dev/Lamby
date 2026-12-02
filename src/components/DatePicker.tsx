@@ -1,0 +1,14 @@
+// 2026-11-30：月历在面板内展开，避免原生弹窗风格不一致与透明窗口裁切。
+import {useRef,useState} from 'react';
+function iso(date:Date){return `${date.getFullYear()}-${String(date.getMonth()+1).padStart(2,'0')}-${String(date.getDate()).padStart(2,'0')}`;}
+function parse(value:string){const [y,m,d]=value.split('-').map(Number);return new Date(y,m-1,d,12);}
+export function DatePicker({label,value,today,onChange,clearable=true}:{label:string;value:string|null;today:string;onChange:(value:string|null)=>void;clearable?:boolean}){
+ const [open,setOpen]=useState(false);const [month,setMonth]=useState(()=>parse(value||today));const grid=useRef<HTMLDivElement>(null);
+ const start=new Date(month.getFullYear(),month.getMonth(),1,12);start.setDate(1-(start.getDay()+6)%7);
+ const dates=Array.from({length:42},(_,i)=>{const d=new Date(start);d.setDate(d.getDate()+i);return d;});
+ function changeMonth(delta:number){setMonth(d=>new Date(d.getFullYear(),d.getMonth()+delta,1,12));}
+ function choose(date:string|null){onChange(date);setOpen(false);}
+ return <div className="date-picker"><div className="field-line"><span>{label}</span><button type="button" className="picker-trigger" aria-label={label} aria-expanded={open} onClick={()=>{setMonth(parse(value||today));setOpen(v=>!v);}}>{value?value.replaceAll('-',' / '):'待安排'}<span aria-hidden="true">⌄</span></button></div>
+ {open&&<div className="calendar" role="group" aria-label={`${label}日历`} onKeyDown={e=>{if(e.key==='Escape'){e.stopPropagation();setOpen(false);}}}><div className="calendar-heading"><button type="button" className="icon-btn" aria-label="上个月" onClick={()=>changeMonth(-1)}>‹</button><strong>{month.getFullYear()} 年 {month.getMonth()+1} 月</strong><button type="button" className="icon-btn" aria-label="下个月" onClick={()=>changeMonth(1)}>›</button></div><div className="calendar-week">{['一','二','三','四','五','六','日'].map(d=><span key={d}>{d}</span>)}</div><div className="calendar-grid" ref={grid}>{dates.map(d=><button key={iso(d)} type="button" aria-label={iso(d)} aria-pressed={value===iso(d)} className={`${d.getMonth()!==month.getMonth()?'muted':''} ${value===iso(d)?'selected':''} ${iso(d)===today?'is-today':''}`} onClick={()=>choose(iso(d))} onKeyDown={e=>{const delta:Record<string,number>={ArrowLeft:-1,ArrowRight:1,ArrowUp:-7,ArrowDown:7};if(e.key in delta){e.preventDefault();const next=new Date(d);next.setDate(next.getDate()+delta[e.key]);if(next.getMonth()!==month.getMonth())setMonth(next);requestAnimationFrame(()=>grid.current?.querySelector<HTMLButtonElement>(`[aria-label="${iso(next)}"]`)?.focus());}}}>{d.getDate()}</button>)}</div><div className="calendar-footer"><button type="button" className="text-button" onClick={()=>choose(today)}>今天</button>{clearable&&<button type="button" className="text-button" onClick={()=>choose(null)}>待安排</button>}</div></div>}
+ </div>;
+}
