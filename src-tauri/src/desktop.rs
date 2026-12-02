@@ -191,23 +191,41 @@ static OVERLAY_ACTIVE: AtomicBool = AtomicBool::new(false);
 static MAIN_HIDDEN_BY_OVERLAY: AtomicBool = AtomicBool::new(false);
 
 // 2026-12-01：macOS 将全屏休息遮罩提升至 NSScreenSaverWindowLevel(1000)，盖过菜单栏、Dock 与普通置顶浮窗。
+// 2026-12-02：AppKit 的 NSWindow.setLevel 与 orderFrontRegardless 必须在主线程执行，通过 run_on_main_thread 避免后台计时线程触发 SIGTRAP 崩溃。
 #[cfg(target_os = "macos")]
-fn elevate_overlay_window(win: &tauri::WebviewWindow) {
-    use std::ffi::{c_char, c_void, CStr};
-    #[link(name = "objc")]
-    unsafe extern "C" {
-        fn sel_registerName(name: *const c_char) -> *mut c_void;
-        fn objc_msgSend();
-    }
-    if let Ok(ns_win) = win.ns_window() {
-        let sel_name = CStr::from_bytes_with_nul(b"setLevel:\0").unwrap();
-        unsafe {
-            let sel = sel_registerName(sel_name.as_ptr());
-            let msg_send: extern "C" fn(*mut c_void, *mut c_void, isize) =
-                std::mem::transmute(objc_msgSend as *const ());
-            msg_send(ns_win, sel, 1000);
+fn elevate_overlay_window(app: &tauri::AppHandle, label: String, focus: bool) {
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        use std::ffi::{c_char, c_void, CStr};
+        #[link(name = "objc")]
+        unsafe extern "C" {
+            fn sel_registerName(name: *const c_char) -> *mut c_void;
+            fn objc_msgSend();
         }
-    }
+        if !OVERLAY_ACTIVE.load(Ordering::SeqCst) {
+            return;
+        }
+        if let Some(win) = handle.get_webview_window(&label) {
+            if let Ok(ns_win) = win.ns_window() {
+                let set_level_sel = CStr::from_bytes_with_nul(b"setLevel:\0").unwrap();
+                let order_front_sel = CStr::from_bytes_with_nul(b"orderFrontRegardless\0").unwrap();
+                unsafe {
+                    let sel = sel_registerName(set_level_sel.as_ptr());
+                    let set_level: extern "C" fn(*mut c_void, *mut c_void, isize) =
+                        std::mem::transmute(objc_msgSend as *const ());
+                    set_level(ns_win, sel, 1000);
+
+                    let front_sel = sel_registerName(order_front_sel.as_ptr());
+                    let order_front: extern "C" fn(*mut c_void, *mut c_void) =
+                        std::mem::transmute(objc_msgSend as *const ());
+                    order_front(ns_win, front_sel);
+                }
+            }
+            if focus {
+                let _ = win.set_focus();
+            }
+        }
+    });
 }
 
 fn destroy_break_overlay_windows(app: &tauri::AppHandle) {
@@ -260,7 +278,7 @@ fn open_break_overlays(app: &tauri::AppHandle, preview: bool) -> Result<(), Stri
             let x = pos.x as f64 / scale;
             let y = pos.y as f64 / scale;
             let label = format!("break-overlay-{idx}");
-            let builder = WebviewWindowBuilder::new(app, label, WebviewUrl::App(url.into()))
+            let builder = WebviewWindowBuilder::new(app, &label, WebviewUrl::App(url.into()))
                 .title("羊小隅 · 休息一下")
                 .decorations(false)
                 .transparent(true)
@@ -273,10 +291,11 @@ fn open_break_overlays(app: &tauri::AppHandle, preview: bool) -> Result<(), Stri
                 .inner_size(w, h)
                 .visible(true);
             let win = builder.build().map_err(error)?;
-            #[cfg(target_os = "macos")]
-            elevate_overlay_window(&win);
             let _ = win.set_position(pos);
             let _ = win.set_size(size);
+            #[cfg(target_os = "macos")]
+            elevate_overlay_window(app, label, idx == 0);
+            #[cfg(not(target_os = "macos"))]
             if idx == 0 {
                 let _ = win.set_focus();
             }

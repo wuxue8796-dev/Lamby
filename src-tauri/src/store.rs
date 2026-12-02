@@ -1165,6 +1165,17 @@ impl Store {
                     {
                         crate::features::put(&self.conn, "task_meta", &tid, &meta)?;
                     }
+                    // 2026-12-02：专注进行中修改该任务的标题、休息时长或专注结束动作时，同步更新当前活跃专注配置，避免沿用旧设置漏触发遮罩。
+                    if let Some(f) = self.focus.as_mut() {
+                        if f.task_id.as_deref() == Some(tid.as_str())
+                            && f.kind == "focus"
+                            && f.phase != "finished"
+                        {
+                            f.title = draft.title.trim().into();
+                            f.end_action = meta.focus_end_action.clone();
+                            f.break_minutes = meta.break_minutes;
+                        }
+                    }
                 }
                 Action::ToggleTask { id } => {
                     let task = self.find_task(&id)?;

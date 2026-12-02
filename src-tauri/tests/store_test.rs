@@ -781,3 +781,48 @@ fn lunar_yearly_birthday_resolves_solar_date_reminds_ahead_and_rolls_to_next_yea
     assert_eq!(restored_task.lunar_month, Some(12));
     assert_eq!(restored_task.lunar_day, Some(23));
 }
+
+// 2026-12-02：专注进行中修改任务的「专注结束动作」和「休息时长」时，应同步到当前活跃专注并正常触发全屏休息遮罩。
+#[test]
+fn updating_task_during_active_focus_syncs_end_action_and_break_minutes() {
+    let mut s = Store::memory(now()).unwrap();
+    let mut d = draft("测试专注", Some("2026-11-30"), "none");
+    d.focus_minutes = Some(1);
+    s.dispatch(Action::CreateTask { draft: d.clone() }, now()).unwrap();
+    let tid = s.snapshot(now()).unwrap().tasks[0].id.clone();
+
+    s.dispatch(Action::StartFocus { task_id: tid.clone() }, now()).unwrap();
+
+    // 专注开始后（2 秒内，未触发 5 秒休眠中断阈值）将任务改为 1 分钟休息 + 全屏休息遮罩。
+    d.break_minutes = Some(1);
+    d.focus_end_action = Some("overlay".into());
+    s.dispatch(Action::UpdateTask { id: tid.clone(), draft: d }, now() + Duration::seconds(2))
+        .unwrap();
+
+    // 走完剩余 58 秒专注 + 10 秒预告倒数，应触发全屏休息遮罩且休息时长为 1 分钟。
+    let mut overlay_opened = false;
+    for sec in 3..=70 {
+        let ev = s.tick(now() + Duration::seconds(sec)).unwrap();
+        if ev.open_break_overlay {
+            overlay_opened = true;
+        }
+    }
+    assert!(overlay_opened);
+    let brk = s.snapshot(now() + Duration::seconds(70)).unwrap().focus.unwrap();
+    assert_eq!(brk.kind, "break");
+    assert_eq!(brk.planned_seconds, 60);
+}
+
+// 2026-12-02：守卫测试——macOS 全屏遮罩层级提升必须在 run_on_main_thread 中执行，防止后台计时线程调用 AppKit 触发 SIGTRAP 崩溃。
+#[test]
+fn desktop_elevate_overlay_window_runs_on_main_thread() {
+    let src = include_str!("../src/desktop.rs");
+    let fn_start = src
+        .find("fn elevate_overlay_window")
+        .expect("elevate_overlay_window 应存在");
+    let fn_body = &src[fn_start..fn_start + 900];
+    assert!(
+        fn_body.contains("run_on_main_thread"),
+        "elevate_overlay_window 必须通过 run_on_main_thread 调用 AppKit NSWindow API"
+    );
+}
