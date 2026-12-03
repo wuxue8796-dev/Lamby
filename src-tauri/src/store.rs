@@ -24,6 +24,10 @@ fn default_dnd_mode() -> String {
     "off".into()
 }
 
+fn default_language() -> String {
+    "zh".into()
+}
+
 #[derive(Clone, Serialize, Deserialize, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct Settings {
@@ -58,6 +62,9 @@ pub struct Settings {
     pub dnd_mode: String,
     #[serde(default)]
     pub dnd_until: Option<String>,
+    // 2026-12-03：界面语言偏好（zh 简体中文 / en English），旧库与旧备份默认 zh 向前兼容。
+    #[serde(default = "default_language")]
+    pub language: String,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -83,6 +90,7 @@ impl Default for Settings {
             onboarding_done: true,
             dnd_mode: default_dnd_mode(),
             dnd_until: None,
+            language: default_language(),
         }
     }
 }
@@ -98,6 +106,9 @@ impl Settings {
         }
         if !["off", "1h", "indefinite"].contains(&self.dnd_mode.as_str()) {
             return Err("请选择有效的免打扰模式".into());
+        }
+        if !["zh", "en"].contains(&self.language.as_str()) {
+            return Err("请选择有效的界面语言（zh / en）".into());
         }
         if let Some(until) = &self.dnd_until {
             DateTime::parse_from_rfc3339(until).map_err(|_| "免打扰截止时间无效")?;
@@ -1097,10 +1108,15 @@ impl Store {
         if self.focus.as_ref().is_some_and(|f| f.phase != "finished") {
             return Err("已有一段专注或休息，请先结束它".into());
         }
+        let break_title = if self.settings.language == "en" {
+            "Take a quick break"
+        } else {
+            "休息一下，伸个懒腰"
+        };
         self.focus = Some(Focus {
             id: id(),
             task_id: None,
-            title: "休息一下，伸个懒腰".into(),
+            title: break_title.into(),
             kind: "break".into(),
             phase: "running".into(),
             planned_seconds: 60 * break_override.unwrap_or(self.settings.break_minutes),
@@ -1326,11 +1342,16 @@ impl Store {
                     if !(1..=240).contains(&mins) {
                         return Err("专注时长需为 1–240 分钟".into());
                     }
+                    let default_quick_title = if self.settings.language == "en" {
+                        "Quick Focus"
+                    } else {
+                        "快速专注"
+                    };
                     let focus_title = title
                         .as_deref()
                         .map(str::trim)
                         .filter(|s| !s.is_empty())
-                        .unwrap_or("快速专注")
+                        .unwrap_or(default_quick_title)
                         .chars()
                         .take(200)
                         .collect::<String>();

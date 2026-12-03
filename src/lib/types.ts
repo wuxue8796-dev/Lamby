@@ -4,6 +4,7 @@ export type Skin = 'pixel' | 'bongo';
 export type View = 'today' | 'week' | 'upcoming' | 'inbox' | 'done';
 export type FocusEndAction = 'none' | 'overlay' | 'lock_screen';
 export type DndMode = 'off' | '1h' | 'indefinite';
+export type Language = 'zh' | 'en';
 export interface Settings {
   skin: Skin; compactMode: 'pet' | 'capsule'; alwaysOnTop: boolean;
   hydrationEnabled: boolean; hydrationIntervalMinutes: number; hydrationStart: string;
@@ -11,7 +12,7 @@ export interface Settings {
   focusMinutes: number; breakMinutes: number; keyboardReaction: boolean; notificationsEnabled: boolean;
   // 2026-12-01：专注结束后动作（仅提醒 / 全屏休息遮罩 / 强制系统锁屏）。
   focusEndAction: FocusEndAction;
-  // 2026-12-03：可选扩展模块显隐、克制提示音、首次引导态与会议免打扰配置。
+  // 2026-12-03：可选扩展模块显隐、克制提示音、首次引导态、会议免打扰与中英文语言配置。
   showRoutines: boolean;
   showVocabulary: boolean;
   showAnniversaries: boolean;
@@ -19,6 +20,7 @@ export interface Settings {
   onboardingDone: boolean;
   dndMode: DndMode;
   dndUntil: string | null;
+  language: Language;
 }
 export interface FocusEndPrompt { mode: 'overlay' | 'lock_screen'; remainingSeconds: number; taskTitle: string }
 // 2026-12-01：任务支持独立专注时长、独立休息时长、独立专注结束动作、阳历/阴历纪念日与提前提醒设置。

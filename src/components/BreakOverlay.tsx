@@ -1,8 +1,10 @@
+// 2026-12-03：全屏柔光休息遮罩接入中英文双语，保留长按 3 秒紧急退出与预览关闭。
 // 2026-12-01：专注结束后全屏柔光休息遮罩，由后端休息倒计时驱动，支持长按 3 秒紧急退出或预览一键关闭。
 import { useCallback, useEffect, useRef, useState } from 'react';
 import * as api from '../lib/api';
 import { timer } from '../lib/format';
-import type { Snapshot } from '../lib/types';
+import { tr } from '../lib/i18n';
+import type { Language, Snapshot } from '../lib/types';
 import { Pet } from './Pet';
 
 const HOLD_MS = 3000;
@@ -70,6 +72,7 @@ export function BreakOverlay({ preview = false }: { preview?: boolean }) {
     }, 50);
   }, [exiting, finishEmergencyExit, preview, stopHold]);
 
+  const lang: Language = snapshot?.settings.language ?? 'zh';
   const skin = snapshot?.settings.skin ?? 'bongo';
   const activeBreak = snapshot?.focus?.kind === 'break' ? snapshot.focus : null;
   const planned = activeBreak?.plannedSeconds ?? (snapshot?.settings.breakMinutes ?? 5) * 60;
@@ -78,14 +81,16 @@ export function BreakOverlay({ preview = false }: { preview?: boolean }) {
   const progress = planned > 0 ? Math.min(100, (elapsed / planned) * 100) : 0;
 
   return (
-    <main className="break-overlay-root" aria-label="全屏休息遮罩">
+    <main className="break-overlay-root" aria-label={tr(lang, '全屏休息遮罩', 'Full-screen break overlay')}>
       <section className="break-overlay-card">
         <Pet skin={skin} state="stretch" size={skin === 'pixel' ? 84 : 164} />
-        <h1 className="break-overlay-title">休息一下吧</h1>
+        <h1 className="break-overlay-title">{tr(lang, '休息一下吧', 'Time for a breather')}</h1>
         <p className="break-overlay-sub">
-          {preview ? '全屏休息遮罩预览 · 倒计时结束后会自动恢复桌面' : '离开屏幕几分钟，看看远处，活动一下肩颈'}
+          {preview
+            ? tr(lang, '全屏休息遮罩预览 · 倒计时结束后会自动恢复桌面', 'Break overlay preview · Your desktop returns automatically when the timer ends')
+            : tr(lang, '离开屏幕几分钟，看看远处，活动一下肩颈', 'Step away from the screen, look into the distance, and stretch your shoulders')}
         </p>
-        <output className="break-timer" aria-label="休息剩余时间">
+        <output className="break-timer" aria-label={tr(lang, '休息剩余时间', 'Break remaining time')}>
           {timer(remaining)}
         </output>
         <div className="break-progress" aria-hidden="true">
@@ -97,7 +102,7 @@ export function BreakOverlay({ preview = false }: { preview?: boolean }) {
             className="btn-sage break-preview-close"
             onClick={() => void api.closeBreakOverlay()}
           >
-            关闭预览
+            {tr(lang, '关闭预览', 'Close preview')}
           </button>
         ) : (
           <button
@@ -118,7 +123,11 @@ export function BreakOverlay({ preview = false }: { preview?: boolean }) {
           >
             <span className="hold-exit-fill" style={{ width: `${Math.round(holdProgress * 100)}%` }} aria-hidden="true" />
             <span className="hold-exit-label">
-              {exiting ? '正在恢复桌面…' : holding ? '继续按住以紧急退出…' : '长按 3 秒紧急退出'}
+              {exiting
+                ? tr(lang, '正在恢复桌面…', 'Restoring desktop…')
+                : holding
+                  ? tr(lang, '继续按住以紧急退出…', 'Keep holding to exit…')
+                  : tr(lang, '长按 3 秒紧急退出', 'Hold 3s for emergency exit')}
             </span>
           </button>
         )}

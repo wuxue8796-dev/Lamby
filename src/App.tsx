@@ -1,9 +1,9 @@
-// 2026-12-03：升级气泡优先级（Agent blocked 穿透喝水）、多条外部提醒翻阅/全部已读、AI 动态历史、会议免打扰、可选模块显隐、30 秒首开引导与克制提示音。
+// 2026-12-03：仅保留「待办」单模块时自动平铺 Tab（取消通栏下拉）；顶栏替换为极简细线 SVG（静音铃铛替代月亮）；全应用接入中英文双语。
 // 2026-11-30：原型视觉迁移；面板状态与业务计时分离，两种形象共享后端。
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import * as api from './lib/api';
-import type { Action, ExternalAlert, Snapshot, View } from './lib/types';
+import type { Action, ExternalAlert, Language, Snapshot, View } from './lib/types';
 import { Pet, type PetState } from './components/Pet';
 import { RoutinePanel } from './components/RoutinePanel';
 import { VocabularyPanel } from './components/VocabularyPanel';
@@ -14,12 +14,11 @@ import { OnboardingCard } from './components/OnboardingCard';
 import { AlertHistoryPanel } from './components/AlertHistoryPanel';
 import { useTypingReaction } from './lib/useTypingReaction';
 import { clock } from './lib/format';
+import { getSourceLabel, getViewLabel, tr } from './lib/i18n';
 import { playChime } from './lib/sound';
 
-// 2026-12-01：接入外部任务提醒气泡、小泡泡连线与来源上下文展示，不影响喝水确认与打字敲击动画。
-const sourceLabels: Record<string, string> = { herdr: 'Herdr', codex: 'Codex', gemini: 'Gemini', claude: 'Claude', cli: '任务' };
-function alertHeading(alert: ExternalAlert): string {
-  const label = sourceLabels[alert.source] ?? alert.source;
+function alertHeading(alert: ExternalAlert, lang: Language): string {
+  const label = getSourceLabel(lang, alert.source);
   const prefix = `${label} `;
   if (alert.title.startsWith(prefix)) {
     const rest = alert.title.slice(prefix.length).trim();
@@ -37,10 +36,10 @@ function BubbleTrail({ status }: { status?: string }) {
   );
 }
 // 2026-12-01：主导航合并待办筛选，upcoming 专用于展示「节日与纪念」，普通远期任务统一归入待安排。
-const taskViews = [['today', '今天'], ['week', '本周'], ['upcoming', '节日与纪念'], ['inbox', '待安排'], ['done', '已完成']] as const;
+const allTaskViews: readonly View[] = ['today', 'week', 'upcoming', 'inbox', 'done'];
 type Section = 'tasks' | 'routines' | 'words';
-export function TaskNavigation({ section, view, showRoutines = true, showVocabulary = true, showAnniversaries = true, onSectionChange, onViewChange }: {
-  section: Section; view: View; showRoutines?: boolean; showVocabulary?: boolean; showAnniversaries?: boolean; onSectionChange: (section: Section) => void; onViewChange: (view: View) => void;
+export function TaskNavigation({ section, view, lang = 'zh', showRoutines = true, showVocabulary = true, showAnniversaries = true, onSectionChange, onViewChange }: {
+  section: Section; view: View; lang?: Language; showRoutines?: boolean; showVocabulary?: boolean; showAnniversaries?: boolean; onSectionChange: (section: Section) => void; onViewChange: (view: View) => void;
 }) {
   const [open, setOpen] = useState(false);
   const root = useRef<HTMLElement>(null);
@@ -54,29 +53,50 @@ export function TaskNavigation({ section, view, showRoutines = true, showVocabul
     return () => { document.removeEventListener('pointerdown', outside); cancelAnimationFrame(frame); };
   }, [open]);
   function close() { setOpen(false); trigger.current?.focus(); }
-  const visibleTaskViews = showAnniversaries ? taskViews : taskViews.filter(([key]) => key !== 'upcoming');
-  const activeViewLabel = (visibleTaskViews.find(([key]) => key === view) ?? visibleTaskViews[0])[1];
+  const visibleViews = showAnniversaries ? allTaskViews : allTaskViews.filter(key => key !== 'upcoming');
+  const activeView = visibleViews.includes(view) ? view : visibleViews[0];
   const extraTabs: readonly (readonly [Section, string])[] = [
-    ...(showRoutines ? [['routines', '固定计划'] as const] : []),
-    ...(showVocabulary ? [['words', '英文'] as const] : []),
+    ...(showRoutines ? [['routines', tr(lang, '固定计划', 'Routines')] as const] : []),
+    ...(showVocabulary ? [['words', tr(lang, '英文', 'Vocab')] as const] : []),
   ];
-  return <nav ref={root} className="module-tabs" aria-label="功能导航" onKeyDown={event => {
+
+  // 2026-12-03：当仅保留「待办」单模块时，自动展开为平铺 Tab 一步直达，消除通栏下拉与浮层遮挡。
+  if (extraTabs.length === 0) {
+    return (
+      <nav ref={root} className="module-tabs flat-task-tabs" aria-label={tr(lang, '功能导航', 'Navigation')}>
+        {visibleViews.map(key => (
+          <button
+            key={key}
+            type="button"
+            className={activeView === key ? 'active' : ''}
+            aria-pressed={activeView === key}
+            title={getViewLabel(lang, key, false)}
+            onClick={() => { onSectionChange('tasks'); onViewChange(key); }}
+          >
+            {getViewLabel(lang, key, true)}
+          </button>
+        ))}
+      </nav>
+    );
+  }
+
+  return <nav ref={root} className="module-tabs" aria-label={tr(lang, '功能导航', 'Navigation')} onKeyDown={event => {
     if (event.key === 'Escape' && open) { event.preventDefault(); event.stopPropagation(); close(); }
   }}>
     <div className="task-nav">
       <button ref={trigger} type="button" className={section === 'tasks' ? 'active' : ''} aria-pressed={section === 'tasks'} aria-haspopup="menu" aria-expanded={open}
         onClick={() => { onSectionChange('tasks'); setOpen(value => !value); }}
         onKeyDown={event => { if (event.key === 'ArrowDown' || event.key === 'ArrowUp') { event.preventDefault(); onSectionChange('tasks'); setOpen(true); } }}>
-        <span>待办 · {activeViewLabel}</span><span className={`nav-chevron ${open ? 'open' : ''}`} aria-hidden="true">▾</span>
+        <span>{tr(lang, '待办', 'Tasks')} · {getViewLabel(lang, activeView, false)}</span><span className={`nav-chevron ${open ? 'open' : ''}`} aria-hidden="true">▾</span>
       </button>
-      {open && <div ref={menu} className="task-view-menu" role="menu" aria-label="待办视图" onKeyDown={event => {
+      {open && <div ref={menu} className="task-view-menu" role="menu" aria-label={tr(lang, '待办视图', 'Task views')} onKeyDown={event => {
         const keys = ['ArrowDown', 'ArrowUp', 'Home', 'End']; if (!keys.includes(event.key)) return;
         event.preventDefault();
         const items = [...event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')];
         const index = items.indexOf(document.activeElement as HTMLButtonElement);
         const next = event.key === 'Home' ? 0 : event.key === 'End' ? items.length - 1 : (index + (event.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length;
         items[next]?.focus();
-      }}>{visibleTaskViews.map(([key, label]) => <button type="button" key={key} role="menuitemradio" aria-checked={view === key} onClick={() => { onViewChange(key); close(); }}><span>{label}</span>{view === key && <span aria-hidden="true">✓</span>}</button>)}</div>}
+      }}>{visibleViews.map(key => <button type="button" key={key} role="menuitemradio" aria-checked={activeView === key} onClick={() => { onViewChange(key); close(); }}><span>{getViewLabel(lang, key, false)}</span>{activeView === key && <span aria-hidden="true">✓</span>}</button>)}</div>}
     </div>
     {extraTabs.map(([key, label]) => <button type="button" key={key} className={section === key ? 'active' : ''} aria-pressed={section === key} onClick={() => { setOpen(false); onSectionChange(key); }}>{label}</button>)}
   </nav>;
@@ -181,6 +201,7 @@ export default function App() {
 
   if (!snapshot) return <div className="app-shell loading-shell" ref={shell}><div className="connection-card"><Pet skin="pixel" size={48} /><strong>羊小隅 · Lamby</strong><p>{error || '小羊正在整理你的事情…'}</p>{error && <button className="btn-sage" onClick={() => void reload()}>重新连接</button>}</div></div>;
   const s = snapshot;
+  const lang: Language = s.settings.language ?? 'zh';
   const activeFocus = s.focus && showFocus && !expanded;
   // 2026-12-01：专注卡可见且专注完成时，倒数预告直接融合进专注卡内部，避免上方思想气泡双浮窗叠放。
   const inlineFocusEndPrompt = Boolean(activeFocus && s.focus && s.focus.phase === 'finished' && s.focusEndPrompt);
@@ -204,49 +225,53 @@ export default function App() {
   const showOnboarding = !s.settings.onboardingDone && !settingsOpen && !historyOpen;
 
   return <div className={`app-shell skin-${skin} mode-${compactMode} ${api.preview ? 'browser-preview' : ''}`} ref={shell} onContextMenu={e => { e.preventDefault(); openSettings(); }}>
-    {api.preview && <div className="preview-label">只读外观预览 · 数据操作请在桌面端使用</div>}
-    {error && <div className="error-banner" role="alert"><span>{error}</span><button className="icon-btn" aria-label="关闭提示" onClick={() => setError('')}>×</button></div>}
+    {api.preview && <div className="preview-label">{tr(lang, '只读外观预览 · 数据操作请在桌面端使用', 'Read-only preview · Use desktop app to save')}</div>}
+    {error && <div className="error-banner" role="alert"><span>{error}</span><button className="icon-btn" aria-label={tr(lang, '关闭提示', 'Dismiss error')} onClick={() => setError('')}>×</button></div>}
     {s.focusEndPrompt && !inlineFocusEndPrompt && <div className="pet-bubble external-alert-bubble blocked focus-end-bubble" role="alert">
       <div className="alert-head">
-        <span className="alert-source blocked">专注结束</span>
-        <strong className="alert-title">{Math.max(1, s.focusEndPrompt.remainingSeconds)} 秒后{s.focusEndPrompt.mode === 'lock_screen' ? '强制锁屏' : '进入全屏休息'}</strong>
+        <span className="alert-source blocked">{tr(lang, '专注结束', 'Focus Done')}</span>
+        <strong className="alert-title">
+          {lang === 'en'
+            ? `${Math.max(1, s.focusEndPrompt.remainingSeconds)}s until ${s.focusEndPrompt.mode === 'lock_screen' ? 'screen lock' : 'break overlay'}`
+            : `${Math.max(1, s.focusEndPrompt.remainingSeconds)} 秒后${s.focusEndPrompt.mode === 'lock_screen' ? '强制锁屏' : '进入全屏休息'}`}
+        </strong>
       </div>
       {s.focusEndPrompt.taskTitle && <div className="alert-body">{s.focusEndPrompt.taskTitle}</div>}
       <div className="alert-actions">
-        <button type="button" className="btn-ghost" disabled={busy} onClick={() => void send({ op: 'extend_focus', minutes: 5 })}>延后 5 分钟</button>
-        <button type="button" className="btn-sage" disabled={busy} onClick={() => void send({ op: 'trigger_focus_end_now' })}>{s.focusEndPrompt.mode === 'lock_screen' ? '立即锁屏' : '立即休息'}</button>
-        <button type="button" className="btn-ghost" disabled={busy} onClick={() => void send({ op: 'dismiss_focus_end_prompt' })}>跳过</button>
+        <button type="button" className="btn-ghost" disabled={busy} onClick={() => void send({ op: 'extend_focus', minutes: 5 })}>{tr(lang, '延后 5 分钟', 'Snooze 5m')}</button>
+        <button type="button" className="btn-sage" disabled={busy} onClick={() => void send({ op: 'trigger_focus_end_now' })}>{s.focusEndPrompt.mode === 'lock_screen' ? tr(lang, '立即锁屏', 'Lock Now') : tr(lang, '立即休息', 'Break Now')}</button>
+        <button type="button" className="btn-ghost" disabled={busy} onClick={() => void send({ op: 'dismiss_focus_end_prompt' })}>{tr(lang, '跳过', 'Skip')}</button>
       </div>
       <BubbleTrail status="blocked" />
     </div>}
-    {showHydrationBubble && <div className="pet-bubble" role="status"><span>喝口水吧</span><button className="btn-sage" disabled={busy} onClick={() => void send({ op: 'confirm_drink' })}>喝过啦</button><button className="btn-ghost" disabled={busy} onClick={() => void send({ op: 'snooze_drink' })}>稍后</button><BubbleTrail /></div>}
+    {showHydrationBubble && <div className="pet-bubble" role="status"><span>{tr(lang, '喝口水吧', 'Time for water')}</span><button className="btn-sage" disabled={busy} onClick={() => void send({ op: 'confirm_drink' })}>{tr(lang, '喝过啦', 'Done')}</button><button className="btn-ghost" disabled={busy} onClick={() => void send({ op: 'snooze_drink' })}>{tr(lang, '稍后', 'Later')}</button><BubbleTrail /></div>}
     {showExternalBubble && currentAlert && <div className={`pet-bubble external-alert-bubble ${currentAlert.status}`} role="status">
       <div className="alert-head">
-        <span className={`alert-source ${currentAlert.status}`}>{sourceLabels[currentAlert.source] ?? currentAlert.source}</span>
-        <strong className="alert-title">{alertHeading(currentAlert)}</strong>
+        <span className={`alert-source ${currentAlert.status}`}>{getSourceLabel(lang, currentAlert.source)}</span>
+        <strong className="alert-title">{alertHeading(currentAlert, lang)}</strong>
         {alerts.length > 1 && <span className="alert-pager">
-          <button type="button" className="alert-nav-btn" aria-label="上一条提醒" onClick={() => setAlertIndex(i => (i - 1 + alerts.length) % alerts.length)}>‹</button>
+          <button type="button" className="alert-nav-btn" aria-label={tr(lang, '上一条提醒', 'Previous alert')} onClick={() => setAlertIndex(i => (i - 1 + alerts.length) % alerts.length)}>‹</button>
           <span className="alert-count">{activeAlertPos + 1}/{alerts.length}</span>
-          <button type="button" className="alert-nav-btn" aria-label="下一条提醒" onClick={() => setAlertIndex(i => (i + 1) % alerts.length)}>›</button>
+          <button type="button" className="alert-nav-btn" aria-label={tr(lang, '下一条提醒', 'Next alert')} onClick={() => setAlertIndex(i => (i + 1) % alerts.length)}>›</button>
         </span>}
       </div>
       {currentAlert.body && <div className="alert-body">{currentAlert.body}</div>}
       <div className="alert-foot">
         {alertMeta ? <span className="alert-meta">{alertMeta}</span> : <span />}
         <div className="alert-actions">
-          {alerts.length > 1 && <button type="button" className="text-button alert-clear-all" disabled={busy} onClick={() => void api.dismissAllExternalAlerts?.().then(applyAlerts).catch(e => reportError(String(e)))}>全部已读</button>}
-          {currentAlert.terminalId && <button type="button" className="btn-sage" disabled={busy} onClick={() => void api.focusExternalAlert(currentAlert.id, currentAlert.terminalId!).then(applyAlerts).catch(e => reportError(String(e)))}>去看看</button>}
-          <button type="button" className="btn-ghost" disabled={busy} onClick={() => void api.dismissExternalAlert(currentAlert.id).then(applyAlerts).catch(e => reportError(String(e)))}>知道了</button>
+          {alerts.length > 1 && <button type="button" className="text-button alert-clear-all" disabled={busy} onClick={() => void api.dismissAllExternalAlerts?.().then(applyAlerts).catch(e => reportError(String(e)))}>{tr(lang, '全部已读', 'Clear all')}</button>}
+          {currentAlert.terminalId && <button type="button" className="btn-sage" disabled={busy} onClick={() => void api.focusExternalAlert(currentAlert.id, currentAlert.terminalId!).then(applyAlerts).catch(e => reportError(String(e)))}>{tr(lang, '去看看', 'Open')}</button>}
+          <button type="button" className="btn-ghost" disabled={busy} onClick={() => void api.dismissExternalAlert(currentAlert.id).then(applyAlerts).catch(e => reportError(String(e)))}>{tr(lang, '知道了', 'Got it')}</button>
         </div>
       </div>
       <BubbleTrail status={currentAlert.status} />
     </div>}
-    {showReminderBubble && s.reminder && <div className="pet-bubble reminder-bubble" role="status"><span>{s.reminder.title}</span><div><button className="btn-sage" disabled={busy} onClick={async () => { const kind = s.reminder?.kind; const nextSection: Section = kind === 'vocabulary' && s.settings.showVocabulary ? 'words' : 'tasks'; if (await send({ op: 'dismiss_reminder', snooze: false })) { setSection(nextSection); if (nextSection === 'tasks') setTaskView(kind === 'task_upcoming' ? 'upcoming' : 'today'); setExpanded(true); setSettingsOpen(false); setHistoryOpen(false); } }}>去看看</button><button className="btn-ghost" disabled={busy} onClick={() => void send({ op: 'dismiss_reminder', snooze: true })}>稍后</button><button className="icon-btn" aria-label="忽略这次提醒" disabled={busy} onClick={() => void send({ op: 'dismiss_reminder', snooze: false })}>×</button></div><BubbleTrail /></div>}
-    {activeFocus && s.focus ? <FocusBar focus={s.focus} focusEndPrompt={s.focusEndPrompt} skin={skin} defaultFocusEndAction={s.settings.focusEndAction} typingState={typingState} send={send} busy={busy} onOpen={() => { if (!consumeDragged()) setExpanded(true); }} onDragStart={beginDrag} onDragMove={moveDrag} /> : <div className="pet-wrapper">
-      {s.settings.compactMode === 'capsule' && !expanded ? <button className="lamby-collapsed" onPointerDown={beginDrag} onPointerMove={moveDrag} onClick={petClick} aria-label="展开待办" title="点击展开 · 按住拖动 · 右键设置"><Pet skin={skin} state={petState} size={skin === 'pixel' ? 28 : 30} /><span className="capsule-label">{s.dndActive ? '免打扰' : '待办'}</span><span className="badge-count">{s.views.today.length}</span></button> : <button className={`pet-sprite-btn ${skin === 'bongo' ? 'bongo-button' : ''}`} onPointerDown={beginDrag} onPointerMove={moveDrag} onClick={petClick} aria-label="小羊：展开或收起待办" title="点击展开 · 按住拖动 · 右键设置"><Pet skin={skin} state={petState} size={skin === 'pixel' ? 52 : 128} />{s.dndActive && <span className="pet-dnd-badge" aria-label="免打扰中" title="会议免打扰中">🌙</span>}{!s.dndActive && alerts.some(a => a.status === 'blocked') && <span className="pet-blocked-dot" aria-hidden="true" />}</button>}
+    {showReminderBubble && s.reminder && <div className="pet-bubble reminder-bubble" role="status"><span>{s.reminder.title}</span><div><button className="btn-sage" disabled={busy} onClick={async () => { const kind = s.reminder?.kind; const nextSection: Section = kind === 'vocabulary' && s.settings.showVocabulary ? 'words' : 'tasks'; if (await send({ op: 'dismiss_reminder', snooze: false })) { setSection(nextSection); if (nextSection === 'tasks') setTaskView(kind === 'task_upcoming' && s.settings.showAnniversaries ? 'upcoming' : 'today'); setExpanded(true); setSettingsOpen(false); setHistoryOpen(false); } }}>{tr(lang, '去看看', 'View')}</button><button className="btn-ghost" disabled={busy} onClick={() => void send({ op: 'dismiss_reminder', snooze: true })}>{tr(lang, '稍后', 'Later')}</button><button className="icon-btn" aria-label={tr(lang, '忽略这次提醒', 'Dismiss reminder')} disabled={busy} onClick={() => void send({ op: 'dismiss_reminder', snooze: false })}>×</button></div><BubbleTrail /></div>}
+    {activeFocus && s.focus ? <FocusBar focus={s.focus} focusEndPrompt={s.focusEndPrompt} skin={skin} lang={lang} defaultFocusEndAction={s.settings.focusEndAction} typingState={typingState} send={send} busy={busy} onOpen={() => { if (!consumeDragged()) setExpanded(true); }} onDragStart={beginDrag} onDragMove={moveDrag} /> : <div className="pet-wrapper">
+      {s.settings.compactMode === 'capsule' && !expanded ? <button className="lamby-collapsed" onPointerDown={beginDrag} onPointerMove={moveDrag} onClick={petClick} aria-label={tr(lang, '展开待办', 'Expand tasks')} title={tr(lang, '点击展开 · 按住拖动 · 右键设置', 'Click to expand · Drag to move · Right-click for settings')}><Pet skin={skin} state={petState} size={skin === 'pixel' ? 28 : 30} /><span className="capsule-label">{s.dndActive ? tr(lang, '免打扰', 'Muted') : tr(lang, '待办', 'Tasks')}</span><span className="badge-count">{s.views.today.length}</span></button> : <button className={`pet-sprite-btn ${skin === 'bongo' ? 'bongo-button' : ''}`} onPointerDown={beginDrag} onPointerMove={moveDrag} onClick={petClick} aria-label={tr(lang, '小羊：展开或收起待办', 'Lamby: toggle panel')} title={tr(lang, '点击展开 · 按住拖动 · 右键设置', 'Click to expand · Drag to move · Right-click for settings')}><Pet skin={skin} state={petState} size={skin === 'pixel' ? 52 : 128} />{s.dndActive && <span className="pet-dnd-badge" aria-label={tr(lang, '免打扰中', 'Do Not Disturb active')} title={tr(lang, '会议免打扰中（已静音提醒）', 'DND active (reminders muted)')}>🌙</span>}{!s.dndActive && alerts.some(a => a.status === 'blocked') && <span className="pet-blocked-dot" aria-hidden="true" />}</button>}
     </div>}
-    {!expanded && !activeFocus && s.focus && <button className="focus-return btn-ghost" onClick={() => setShowFocus(true)}>回到计时</button>}
-    {activeFocus && <button className="focus-return btn-ghost" onClick={() => setShowFocus(false)}>收起计时</button>}
-    {expanded && <section className="lamby-panel" aria-label="羊小隅待办面板"><header className="panel-header" title="按住拖动窗口" onPointerDown={e => { if (!(e.target as HTMLElement).closest('button')) beginDrag(e); }} onPointerMove={moveDrag}><div className="brand-group"><span className="brand-title">羊小隅</span><span className="brand-sub">Lamby</span></div><div className="window-actions"><button type="button" className={`icon-btn ${s.dndActive ? 'active dnd-on' : ''}`} aria-label={s.dndActive ? '关闭免打扰' : '开启 1 小时免打扰'} title={s.dndActive ? '免打扰中 · 点击关闭' : '会议/投屏免打扰（1 小时）'} disabled={busy} onClick={() => void send({ op: 'set_dnd', mode: s.dndActive ? 'off' : '1h' })}>🌙</button><button type="button" className={`icon-btn ${historyOpen ? 'active' : ''}`} aria-label={historyOpen ? '返回待办' : 'AI 动态记录'} title="AI 动态与外部提醒记录" onClick={() => { setSettingsOpen(false); setHistoryOpen(v => !v); }}>🫧{alertHistory.length > 0 && <span className="header-dot" aria-hidden="true" />}</button><button className="mode-switch-pill" title="切换桌宠 / 胶囊" onClick={async () => { if (await send({ op: 'save_settings', settings: { ...s.settings, compactMode: s.settings.compactMode === 'pet' ? 'capsule' : 'pet' } })) { setExpanded(false); setSettingsOpen(false); setHistoryOpen(false); } }}>{s.settings.compactMode === 'pet' ? '切换胶囊' : '切换桌宠'}</button><button className={`icon-btn ${settingsOpen ? 'active' : ''}`} aria-label={settingsOpen ? '返回待办' : '打开设置'} title={settingsOpen ? '返回待办' : '设置与切换小羊'} onClick={() => { setHistoryOpen(false); setSettingsOpen(v => !v); }}>{settingsOpen ? '←' : '⚙'}</button><button className="icon-btn" aria-label="收起面板" onClick={() => { setExpanded(false); setSettingsOpen(false); setHistoryOpen(false); }}>×</button></div></header>{showOnboarding ? <OnboardingCard snapshot={s} send={send} onError={reportError} /> : settingsOpen ? <SettingsPanel snapshot={s} send={send} onSnapshot={setSnapshot} onError={reportError} initialTab={settingsTab} /> : historyOpen ? <AlertHistoryPanel history={alertHistory} today={s.today} busy={busy} onBack={() => setHistoryOpen(false)} onFocus={item => { if (item.terminalId) void api.focusExternalAlert(item.id, item.terminalId).then(applyAlerts).catch(e => reportError(String(e))); }} onClear={() => void api.clearExternalAlertHistory?.().then(setAlertHistory).catch(e => reportError(String(e)))} onOpenIntegrations={() => openSettings('ai')} /> : <><TaskNavigation section={section} view={taskView} showRoutines={s.settings.showRoutines} showVocabulary={s.settings.showVocabulary} showAnniversaries={s.settings.showAnniversaries} onSectionChange={setSection} onViewChange={setTaskView} />{section === 'tasks' ? <TaskPanel key={taskView} view={taskView} onViewChange={setTaskView} snapshot={s} send={send} busy={busy} onFocus={() => { setExpanded(false); setShowFocus(true); }} /> : section === 'routines' ? <RoutinePanel snapshot={s} send={send} busy={busy} /> : <VocabularyPanel snapshot={s} send={send} busy={busy} onError={reportError} />}</>}</section>}
+    {!expanded && !activeFocus && s.focus && <button className="focus-return btn-ghost" onClick={() => setShowFocus(true)}>{tr(lang, '回到计时', 'Show timer')}</button>}
+    {activeFocus && <button className="focus-return btn-ghost" onClick={() => setShowFocus(false)}>{tr(lang, '收起计时', 'Hide timer')}</button>}
+    {expanded && <section className="lamby-panel" aria-label={tr(lang, '羊小隅待办面板', 'Lamby panel')}><header className="panel-header" title={tr(lang, '按住拖动窗口', 'Drag to move window')} onPointerDown={e => { if (!(e.target as HTMLElement).closest('button')) beginDrag(e); }} onPointerMove={moveDrag}><div className="brand-group"><span className="brand-title">{lang === 'en' ? 'Lamby' : '羊小隅'}</span><span className="brand-sub">{lang === 'en' ? '羊小隅' : 'Lamby'}</span></div><div className="window-actions"><button type="button" className={`icon-btn ${s.dndActive ? 'active dnd-on' : ''}`} aria-label={s.dndActive ? tr(lang, '关闭免打扰', 'Disable Do Not Disturb') : tr(lang, '开启 1 小时免打扰', 'Mute alerts for 1 hour')} title={s.dndActive ? tr(lang, '免打扰中（已静音）· 点击关闭', 'Muted (DND) · Click to resume') : tr(lang, '会议免打扰（静音提醒 1 小时）', 'Meeting DND (mute alerts 1h)')} disabled={busy} onClick={() => void send({ op: 'set_dnd', mode: s.dndActive ? 'off' : '1h' })}>🌙</button><button type="button" className={`icon-btn ${historyOpen ? 'active' : ''}`} aria-label={historyOpen ? tr(lang, '返回待办', 'Back to tasks') : tr(lang, 'AI 动态记录', 'AI alert history')} title={tr(lang, 'AI 动态与外部提醒记录', 'AI agent & external alert history')} onClick={() => { setSettingsOpen(false); setHistoryOpen(v => !v); }}>🫧{alertHistory.length > 0 && <span className="header-dot" aria-hidden="true" />}</button><button className="mode-switch-pill" title={tr(lang, '切换桌宠 / 胶囊', 'Switch Pet / Capsule')} onClick={async () => { if (await send({ op: 'save_settings', settings: { ...s.settings, compactMode: s.settings.compactMode === 'pet' ? 'capsule' : 'pet' } })) { setExpanded(false); setSettingsOpen(false); setHistoryOpen(false); } }}>{s.settings.compactMode === 'pet' ? tr(lang, '切换胶囊', 'Capsule') : tr(lang, '切换桌宠', 'Pet')}</button><button className={`icon-btn ${settingsOpen ? 'active' : ''}`} aria-label={settingsOpen ? tr(lang, '返回待办', 'Back to tasks') : tr(lang, '打开设置', 'Open settings')} title={settingsOpen ? tr(lang, '返回待办', 'Back to tasks') : tr(lang, '设置与切换小羊', 'Settings & skins')} onClick={() => { setHistoryOpen(false); setSettingsOpen(v => !v); }}>{settingsOpen ? '←' : '⚙'}</button><button className="icon-btn" aria-label={tr(lang, '收起面板', 'Collapse panel')} onClick={() => { setExpanded(false); setSettingsOpen(false); setHistoryOpen(false); }}>×</button></div></header>{showOnboarding ? <OnboardingCard snapshot={s} send={send} onError={reportError} /> : settingsOpen ? <SettingsPanel snapshot={s} send={send} onSnapshot={setSnapshot} onError={reportError} initialTab={settingsTab} /> : historyOpen ? <AlertHistoryPanel history={alertHistory} today={s.today} lang={lang} busy={busy} onBack={() => setHistoryOpen(false)} onFocus={item => { if (item.terminalId) void api.focusExternalAlert(item.id, item.terminalId).then(applyAlerts).catch(e => reportError(String(e))); }} onClear={() => void api.clearExternalAlertHistory?.().then(setAlertHistory).catch(e => reportError(String(e)))} onOpenIntegrations={() => openSettings('ai')} /> : <><TaskNavigation section={section} view={taskView} lang={lang} showRoutines={s.settings.showRoutines} showVocabulary={s.settings.showVocabulary} showAnniversaries={s.settings.showAnniversaries} onSectionChange={setSection} onViewChange={setTaskView} />{section === 'tasks' ? <TaskPanel key={taskView} view={taskView} onViewChange={setTaskView} snapshot={s} send={send} busy={busy} onFocus={() => { setExpanded(false); setShowFocus(true); }} /> : section === 'routines' ? <RoutinePanel snapshot={s} send={send} busy={busy} /> : <VocabularyPanel snapshot={s} send={send} busy={busy} onError={reportError} />}</>}</section>}
   </div>;
 }

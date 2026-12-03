@@ -881,3 +881,37 @@ fn dnd_suppresses_hydration_and_auto_resets_after_one_hour() {
     assert_eq!(expired.settings.dnd_mode, "off");
     assert!(expired.settings.dnd_until.is_none());
 }
+
+// 2026-12-03：界面语言支持 zh/en 校验持久化，且英文模式下快速专注与休息使用英文默认标题。
+#[test]
+fn language_setting_validates_and_localizes_default_focus_titles() {
+    let mut s = Store::memory(now()).unwrap();
+    let mut bad = s.settings.clone();
+    bad.language = "fr".into();
+    assert!(s.dispatch(Action::SaveSettings { settings: bad }, now()).is_err());
+
+    let mut en = s.settings.clone();
+    en.language = "en".into();
+    s.dispatch(Action::SaveSettings { settings: en }, now()).unwrap();
+    s.dispatch(
+        Action::StartQuickFocus {
+            minutes: Some(1),
+            title: None,
+        },
+        now(),
+    )
+    .unwrap();
+    assert_eq!(s.snapshot(now()).unwrap().focus.unwrap().title, "Quick Focus");
+    s.dispatch(Action::StopFocus, now() + Duration::seconds(10))
+        .unwrap();
+    s.dispatch(Action::StartBreak, now() + Duration::seconds(11))
+        .unwrap();
+    assert_eq!(
+        s.snapshot(now() + Duration::seconds(11))
+            .unwrap()
+            .focus
+            .unwrap()
+            .title,
+        "Take a quick break"
+    );
+}

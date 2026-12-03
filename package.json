@@ -3,7 +3,7 @@
   "description": "羊小隅 · Lamby — 本地优先的轻量桌面陪伴宠、极简专注计时与 AI Agent 任务完成提醒工具",
   "license": "GPL-3.0-only",
   "private": true,
-  "version": "0.2.0",
+  "version": "0.3.0",
   "type": "module",
   "keywords": [
     "tauri",

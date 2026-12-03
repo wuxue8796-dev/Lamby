@@ -30,7 +30,9 @@
 | 专注时长、快速专注、免打扰、提醒时间、每日统计 | src-tauri/src/store.rs |
 | 应用设置、模块显隐、引导状态与形象偏好 | src-tauri/src/store.rs |
 | 前端桌面数据调用 | src/lib/api.ts |
-| 时间、日期的显示格式 | src/lib/format.ts |
+| 时间、日期的显示格式（支持中英文） | src/lib/format.ts |
+| 中英文双语国际化文案（zh / en） | src/lib/i18n.ts |
+| 极简单色细线 SVG 图标 | src/components/Icons.tsx |
 | 克制提示音合成（WebAudio，离线零依赖） | src/lib/sound.ts |
 | 小羊形象与状态素材 | src/components/Pet.tsx |
 | 窗口内与跨应用敲击动画与连击热度 | src/lib/useTypingReaction.ts |

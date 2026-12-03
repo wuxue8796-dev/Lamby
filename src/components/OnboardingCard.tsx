@@ -1,7 +1,8 @@
-// 2026-12-03：首次启动 30 秒轻引导，自动探测本机 AI 工具并提供选羊、接入、模块与开机自启一步配置。
+// 2026-12-03：首次启动 30 秒轻引导，支持顶栏一键切换中英文、自动探测本机 AI 工具、按需勾选扩展模块与开机自启。
 import { useEffect, useState } from 'react';
-import type { IntegrationStatus, IntegrationTool, Send, Skin, Snapshot } from '../lib/types';
+import type { IntegrationStatus, IntegrationTool, Language, Send, Skin, Snapshot } from '../lib/types';
 import { getAutostart, getIntegrations, setAutostart, setToolIntegration } from '../lib/api';
+import { tr } from '../lib/i18n';
 import { Pet } from './Pet';
 
 export function OnboardingCard({ snapshot: s, send, onError }: {
@@ -9,6 +10,7 @@ export function OnboardingCard({ snapshot: s, send, onError }: {
   send: Send;
   onError: (message: string) => void;
 }) {
+  const [lang, setLang] = useState<Language>(s.settings.language ?? 'zh');
   const [skin, setSkin] = useState<Skin>(s.settings.skin);
   const [showRoutines, setShowRoutines] = useState(s.settings.showRoutines);
   const [showVocabulary, setShowVocabulary] = useState(s.settings.showVocabulary);
@@ -49,8 +51,8 @@ export function OnboardingCard({ snapshot: s, send, onError }: {
       await send({
         op: 'save_settings',
         settings: skip
-          ? { ...s.settings, onboardingDone: true }
-          : { ...s.settings, skin, showRoutines, showVocabulary, showAnniversaries, onboardingDone: true },
+          ? { ...s.settings, language: lang, onboardingDone: true }
+          : { ...s.settings, language: lang, skin, showRoutines, showVocabulary, showAnniversaries, onboardingDone: true },
       });
     } catch (e) {
       onError(String(e));
@@ -69,17 +71,22 @@ export function OnboardingCard({ snapshot: s, send, onError }: {
   const availableTools = detectedTools.filter(t => t.detected || t.connected);
 
   return (
-    <section className="onboarding-card" aria-label="欢迎使用羊小隅">
+    <section className="onboarding-card" aria-label={tr(lang, '欢迎使用羊小隅', 'Welcome to Lamby')}>
       <div className="onboarding-head">
         <div>
-          <strong>欢迎来到羊小隅</strong>
-          <p className="helper">30 秒选好你的小羊与提醒方式，随时可在设置修改。</p>
+          <strong>{tr(lang, '欢迎来到羊小隅', 'Welcome to Lamby')}</strong>
+          <p className="helper">{tr(lang, '30 秒选好你的小羊与提醒方式，随时可在设置修改。', 'Pick your sheep & alerts in 30s. Change anytime in Settings.')}</p>
         </div>
-        <button type="button" className="text-button" disabled={working} onClick={() => void finish(true)}>跳过</button>
+        <div className="onboarding-head-actions">
+          <button type="button" className="text-button" onClick={() => setLang(l => (l === 'zh' ? 'en' : 'zh'))}>
+            {lang === 'zh' ? 'EN' : '中文'}
+          </button>
+          <button type="button" className="text-button" disabled={working} onClick={() => void finish(true)}>{tr(lang, '跳过', 'Skip')}</button>
+        </div>
       </div>
 
       <div className="onboarding-step">
-        <span className="onboarding-step-label">1. 选一只陪伴小羊</span>
+        <span className="onboarding-step-label">{tr(lang, '1. 选一只陪伴小羊', '1. Choose your companion')}</span>
         <div className="skin-options compact">
           {(['bongo', 'pixel'] as const).map(item => (
             <button
@@ -90,7 +97,7 @@ export function OnboardingCard({ snapshot: s, send, onError }: {
               onClick={() => setSkin(item)}
             >
               <Pet skin={item} size={item === 'pixel' ? 40 : 48} />
-              <span>{item === 'pixel' ? '像素羊宝宝' : '敲键盘小羊'}</span>
+              <span>{item === 'pixel' ? tr(lang, '像素羊宝宝', 'Pixel Sheep') : tr(lang, '敲键盘小羊', 'Typing Sheep')}</span>
             </button>
           ))}
         </div>
@@ -98,7 +105,7 @@ export function OnboardingCard({ snapshot: s, send, onError }: {
 
       {availableTools.length > 0 && (
         <div className="onboarding-step">
-          <span className="onboarding-step-label">2. 检测到以下 AI 工具，可一键接入完成冒泡</span>
+          <span className="onboarding-step-label">{tr(lang, '2. 检测到以下 AI 工具，可一键接入完成冒泡', '2. Detected AI tools — enable bubbles in 1 click')}</span>
           <div className="onboarding-tools">
             {availableTools.map(tool => (
               <div className="onboarding-tool-row" key={tool.key}>
@@ -109,7 +116,7 @@ export function OnboardingCard({ snapshot: s, send, onError }: {
                   disabled={working}
                   onClick={() => void toggleTool(tool.key, !tool.connected)}
                 >
-                  {tool.connected ? '已接入' : '一键接入'}
+                  {tool.connected ? tr(lang, '已接入', 'Connected') : tr(lang, '一键接入', 'Connect')}
                 </button>
               </div>
             ))}
@@ -118,16 +125,18 @@ export function OnboardingCard({ snapshot: s, send, onError }: {
       )}
 
       <div className="onboarding-step">
-        <span className="onboarding-step-label">{availableTools.length > 0 ? '3' : '2'}. 按需开启轻量模块与自启</span>
-        <label className="check-label"><input type="checkbox" checked={showRoutines} onChange={e => setShowRoutines(e.target.checked)} />显示「固定计划」习惯打卡</label>
-        <label className="check-label"><input type="checkbox" checked={showVocabulary} onChange={e => setShowVocabulary(e.target.checked)} />显示「英文」词库与间隔复习</label>
-        <label className="check-label"><input type="checkbox" checked={showAnniversaries} onChange={e => setShowAnniversaries(e.target.checked)} />显示「节日与纪念」阴历/阳历提醒</label>
-        <label className="check-label"><input type="checkbox" checked={autostart} onChange={e => setAutostartState(e.target.checked)} />开机自动启动羊小隅</label>
+        <span className="onboarding-step-label">
+          {availableTools.length > 0 ? '3' : '2'}. {tr(lang, '按需开启轻量模块与自启', 'Optional modules & startup')}
+        </span>
+        <label className="check-label"><input type="checkbox" checked={showRoutines} onChange={e => setShowRoutines(e.target.checked)} />{tr(lang, '显示「固定计划」习惯打卡', 'Show Weekly Routines')}</label>
+        <label className="check-label"><input type="checkbox" checked={showVocabulary} onChange={e => setShowVocabulary(e.target.checked)} />{tr(lang, '显示「英文」词库与间隔复习', 'Show English Vocabulary')}</label>
+        <label className="check-label"><input type="checkbox" checked={showAnniversaries} onChange={e => setShowAnniversaries(e.target.checked)} />{tr(lang, '显示「节日与纪念」阴历/阳历提醒', 'Show Celebrations & Anniversaries')}</label>
+        <label className="check-label"><input type="checkbox" checked={autostart} onChange={e => setAutostartState(e.target.checked)} />{tr(lang, '开机自动启动羊小隅', 'Launch Lamby at login')}</label>
       </div>
 
       <div className="onboarding-actions">
         <button type="button" className="btn-sage sp-submit-btn" disabled={working} onClick={() => void finish(false)}>
-          {working ? '正在准备…' : '开始陪伴'}
+          {working ? tr(lang, '正在准备…', 'Starting…') : tr(lang, '开始陪伴', 'Get Started')}
         </button>
       </div>
     </section>

@@ -1,7 +1,7 @@
 # 2026-11-30：桌面和可独立测试的本地业务共享一个 Rust 库。
 [package]
 name = "lamby"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 description = "Lamby (羊小隅) — Local-first desktop companion pet, focus timer, and AI agent task notifier"
 license = "GPL-3.0-only"

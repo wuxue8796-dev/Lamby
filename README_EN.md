@@ -13,7 +13,7 @@
 [![Windows Installer](https://img.shields.io/badge/Windows%20Setup-3.8%20MB-6F8F76.svg)](https://github.com/wuxue8796-dev/Lamby/releases)
 [![Zero Telemetry](https://img.shields.io/badge/Network%20Telemetry-0%20Requests-2C2E2C.svg)](#privacy--macos-permissions)
 [![Auditable Keyboard](https://img.shields.io/badge/keyboard.rs-220%20Lines%20Auditable-E5B25D.svg)](./src-tauri/src/keyboard.rs)
-[![Tests](https://img.shields.io/badge/Automated%20Tests-100%20Passing-6F8F76.svg)](#installation--development)
+[![Tests](https://img.shields.io/badge/Automated%20Tests-103%20Passing-6F8F76.svg)](#installation--development)
 [![License: GPL v3](https://img.shields.io/badge/Code%20License-GPLv3-6F8F76.svg)](./LICENSE)
 [![Art License: All Rights Reserved](https://img.shields.io/badge/Artwork%20%26%20Brand-All%20Rights%20Reserved-E5B25D.svg)](./ART_LICENSE.md)
 [![Tech](https://img.shields.io/badge/Stack-Tauri%202%20%7C%20Rust%20%7C%20React%2019%20%7C%20SQLite-2C2E2C.svg)](#tech-stack--project-structure)
@@ -36,7 +36,7 @@
 | **Frontend Assets (gzip)** | **~110 KB** (100 KB JS + 9 KB CSS) | Several MB | React 19 + vanilla CSS, zero heavy UI library |
 | **Network & Telemetry** | **0 Requests / 0 Accounts / 0 Tracking** | Usually requires login or analytics SDKs | Zero HTTP crates in `Cargo.toml`; strict local-only CSP; single local SQLite WAL file |
 | **Global Typing Audit Surface** | **[220 lines of Rust](./src-tauri/src/keyboard.rs)** | Closed-source or opaque native bridges | Opt-in & off by default; emits keystroke pulse only, never reads characters or clipboard |
-| **Automated Test Coverage** | **100 Tests** (46 Frontend + 54 Rust) | — | Covers cross-midnight focus, main-thread AppKit guards, lossless Hook patching, and architecture guards |
+| **Automated Test Coverage** | **103 Tests** (48 Frontend + 55 Rust) | — | Covers cross-midnight focus, main-thread AppKit guards, lossless Hook patching, bilingual UI, and architecture guards |
 
 > [!NOTE]
 > **Actively Polishing**: Lamby is still in active early development — many UX details, window transitions, and cross-platform touches are continuously being refined, with regular updates on the way. Feel free to open an [Issue](https://github.com/wuxue8796-dev/Lamby/issues) if you run into rough edges or have ideas to share.

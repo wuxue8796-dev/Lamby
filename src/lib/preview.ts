@@ -12,7 +12,7 @@ export function previewSnapshot(skin: Skin = 'bongo'): Snapshot {
       weekdaysOnly: true, deferDuringFocus: true, focusMinutes: 25, breakMinutes: 5,
       keyboardReaction: false, notificationsEnabled: false, focusEndAction: 'none',
       showRoutines: true, showVocabulary: true, showAnniversaries: true, soundEnabled: false, onboardingDone: true,
-      dndMode: 'off', dndUntil: null,
+      dndMode: 'off', dndUntil: null, language: 'zh',
     },
     tasks: [
       { id: 'preview-1', title: '整理今天要做的事', plannedDate: '2026-11-30', important: true, note: '', repeatRule: 'none', ruleId: null, completedAt: null, completedDate: null, archived: false, createdAt: '2026-11-30T09:00:00+08:00', focusSeconds: 1500 },

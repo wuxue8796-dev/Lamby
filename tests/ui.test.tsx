@@ -303,6 +303,18 @@ describe('任务与共享数据', () => {
     render(<TaskPanel view="today" onViewChange={vi.fn()} snapshot={snap} send={vi.fn().mockResolvedValue(true)} busy={false} onFocus={vi.fn()} />);
     expect(screen.queryByRole('button', { name: /节日与纪念/ })).toBeNull();
   });
+  // 2026-12-03：设置页支持即时切换简体中文与 English，并同步更新界面文案。
+  it('设置页支持切换中英文并即时保存语言偏好', async () => {
+    const send = vi.fn().mockResolvedValue(true);
+    const snap = previewSnapshot();
+    render(<SettingsPanel snapshot={snap} send={send} onSnapshot={vi.fn()} onError={vi.fn()} />);
+    await userEvent.click(screen.getByRole('button', { name: 'English' }));
+    expect(send).toHaveBeenCalledWith({
+      op: 'save_settings',
+      settings: { ...snap.settings, language: 'en' },
+    });
+    expect(screen.getByText('Choose your sheep')).toBeTruthy();
+  });
 });
 describe('专注状态', () => {
   // 2026-12-01：极简小沙漏 + 悬停约剩分钟数展示，并验证专注结束卡内一体化倒计时交互。

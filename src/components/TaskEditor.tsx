@@ -1,21 +1,19 @@
+// 2026-12-03：任务编辑页接入中英文双语，完整保留阳历/阴历纪念日、任务级专注配置与归档能力。
 // 2026-12-01：支持阴历/阳历纪念日切换、任务级专注/休息时长与结束动作，保存纪念日后自动跳转「日程与纪念」。
-// 2026-12-01：接入全局子页面统一返回头与紧凑表单规范，完整保留标记重要、待安排、重复与归档。
-// 2026-11-30：按用户要求精简常驻说明小字，保留业务内容与操作反馈。
-// 2026-11-30：新增与编辑复用同一份字段，业务验证交由后端。
 import { DatePicker } from './DatePicker';
 import { SubpageHeader } from './SubpageHeader';
 import { TimePicker } from './TimePicker';
 import { useState } from 'react';
 import { LUNAR_DAYS, LUNAR_MONTHS } from '../lib/format';
-import type { FocusEndAction, Send, TaskDraft, Task } from '../lib/types';
+import { tr } from '../lib/i18n';
+import type { FocusEndAction, Language, Send, TaskDraft, Task } from '../lib/types';
 
-const focusEndLabels: Record<FocusEndAction, string> = {
-  none: '仅提醒',
-  overlay: '全屏休息遮罩',
-  lock_screen: '强制系统锁屏',
-};
-
-export function TaskEditor({ task, today, inbox, preset = 'task', defaultFocusMinutes = 25, defaultBreakMinutes = 5, defaultFocusEndAction = 'none', send, onClose }: { task?: Task; today: string; inbox?: boolean; preset?: 'task' | 'anniversary'; defaultFocusMinutes?: number; defaultBreakMinutes?: number; defaultFocusEndAction?: FocusEndAction; send: Send; onClose: (savedAnniversary?: boolean) => void }) {
+export function TaskEditor({ task, today, inbox, preset = 'task', lang = 'zh', defaultFocusMinutes = 25, defaultBreakMinutes = 5, defaultFocusEndAction = 'none', send, onClose }: { task?: Task; today: string; inbox?: boolean; preset?: 'task' | 'anniversary'; lang?: Language; defaultFocusMinutes?: number; defaultBreakMinutes?: number; defaultFocusEndAction?: FocusEndAction; send: Send; onClose: (savedAnniversary?: boolean) => void }) {
+  const focusEndLabels: Record<FocusEndAction, string> = {
+    none: tr(lang, '仅提醒', 'Reminder only'),
+    overlay: tr(lang, '全屏休息遮罩', 'Break overlay'),
+    lock_screen: tr(lang, '强制系统锁屏', 'Lock screen'),
+  };
   const [draft, setDraft] = useState<TaskDraft>(() => task
     ? {
         title: task.title,
@@ -98,7 +96,7 @@ export function TaskEditor({ task, today, inbox, preset = 'task', defaultFocusMi
       });
     }
   }
-  return <form className="task-editor" aria-label={task ? '编辑任务' : '新增任务'} onSubmit={async e => {
+  return <form className="task-editor" aria-label={task ? tr(lang, '编辑任务', 'Edit task') : tr(lang, '新增任务', 'New task')} onSubmit={async e => {
     e.preventDefault(); if (saving || !draft.title.trim()) return; setSaving(true);
     const payload: TaskDraft = {
       ...draft,
@@ -115,82 +113,82 @@ export function TaskEditor({ task, today, inbox, preset = 'task', defaultFocusMi
     setSaving(false); if (ok) onClose(payload.repeatRule === 'yearly');
   }}>
     <SubpageHeader
-      title={task ? '编辑这件事' : isAnniversary ? '记下节日 / 纪念日' : '记下一件事'}
+      title={task ? tr(lang, '编辑这件事', 'Edit Task') : isAnniversary ? tr(lang, '记下节日 / 纪念日', 'Add Celebration') : tr(lang, '记下一件事', 'New Task')}
       onBack={() => onClose()}
-      action={task ? <button type="button" className="sp-sec-action" disabled={saving} onClick={async () => { setSaving(true); const ok = await send({ op: 'archive_task', id: task.id }); setSaving(false); if (ok) onClose(); }}>归档{task.ruleId || task.repeatRule === 'yearly' ? '并停止重复' : ''}</button> : undefined}
+      action={task ? <button type="button" className="sp-sec-action" disabled={saving} onClick={async () => { setSaving(true); const ok = await send({ op: 'archive_task', id: task.id }); setSaving(false); if (ok) onClose(); }}>{tr(lang, '归档', 'Archive')}{task.ruleId || task.repeatRule === 'yearly' ? tr(lang, '并停止重复', ' & stop repeat') : ''}</button> : undefined}
     />
     <div className="sp-form">
-      <div className="sp-mode-switch" role="group" aria-label="记录类型">
-        <button type="button" className={!isAnniversary ? 'active' : ''} aria-pressed={!isAnniversary} onClick={() => switchMode(false)}>普通待办</button>
-        <button type="button" className={isAnniversary ? 'active' : ''} aria-pressed={isAnniversary} onClick={() => switchMode(true)}>节日 / 纪念日</button>
+      <div className="sp-mode-switch" role="group" aria-label={tr(lang, '记录类型', 'Entry type')}>
+        <button type="button" className={!isAnniversary ? 'active' : ''} aria-pressed={!isAnniversary} onClick={() => switchMode(false)}>{tr(lang, '普通待办', 'Task')}</button>
+        <button type="button" className={isAnniversary ? 'active' : ''} aria-pressed={isAnniversary} onClick={() => switchMode(true)}>{tr(lang, '节日 / 纪念日', 'Celebration')}</button>
       </div>
-      <input className="sp-input" autoFocus required maxLength={200} aria-label="任务标题" placeholder={isAnniversary ? '例如：妈妈阴历生日、结婚纪念日、中秋节' : '要做些什么？'} value={draft.title} onChange={e => patch({ title: e.target.value })} />
+      <input className="sp-input" autoFocus required maxLength={200} aria-label={tr(lang, '任务标题', 'Task title')} placeholder={isAnniversary ? tr(lang, '例如：妈妈阴历生日、结婚纪念日、中秋节', 'e.g. Mom’s birthday, Anniversary') : tr(lang, '要做些什么？', 'What needs to be done?')} value={draft.title} onChange={e => patch({ title: e.target.value })} />
       {isAnniversary && <div className="sp-field-row">
-        <span>历法</span>
-        <div className="sp-calendar-switch" role="group" aria-label="历法选择">
-          <button type="button" className={!isLunar ? 'active' : ''} aria-pressed={!isLunar} onClick={() => switchCalendar(false)}>阳历</button>
-          <button type="button" className={isLunar ? 'active' : ''} aria-pressed={isLunar} onClick={() => switchCalendar(true)}>阴历（农历）</button>
+        <span>{tr(lang, '历法', 'Calendar')}</span>
+        <div className="sp-calendar-switch" role="group" aria-label={tr(lang, '历法选择', 'Calendar system')}>
+          <button type="button" className={!isLunar ? 'active' : ''} aria-pressed={!isLunar} onClick={() => switchCalendar(false)}>{tr(lang, '阳历', 'Solar')}</button>
+          <button type="button" className={isLunar ? 'active' : ''} aria-pressed={isLunar} onClick={() => switchCalendar(true)}>{tr(lang, '阴历（农历）', 'Lunar')}</button>
         </div>
       </div>}
       {isLunar ? <div className="sp-field-row">
-        <span>阴历日期</span>
+        <span>{tr(lang, '阴历日期', 'Lunar date')}</span>
         <div className="sp-lunar-pickers">
-          <select className="sp-select" aria-label="阴历月份" value={draft.lunarMonth ?? 1} onChange={e => patch({ lunarMonth: Number(e.target.value) })}>
-            {LUNAR_MONTHS.map((label, idx) => <option key={label} value={idx + 1}>{label}</option>)}
+          <select className="sp-select" aria-label={tr(lang, '阴历月份', 'Lunar month')} value={draft.lunarMonth ?? 1} onChange={e => patch({ lunarMonth: Number(e.target.value) })}>
+            {LUNAR_MONTHS.map((label, idx) => <option key={label} value={idx + 1}>{lang === 'en' ? `Month ${idx + 1}` : label}</option>)}
           </select>
-          <select className="sp-select" aria-label="阴历日期" value={draft.lunarDay ?? 1} onChange={e => patch({ lunarDay: Number(e.target.value) })}>
-            {LUNAR_DAYS.map((label, idx) => <option key={label} value={idx + 1}>{label}</option>)}
+          <select className="sp-select" aria-label={tr(lang, '阴历日期', 'Lunar day')} value={draft.lunarDay ?? 1} onChange={e => patch({ lunarDay: Number(e.target.value) })}>
+            {LUNAR_DAYS.map((label, idx) => <option key={label} value={idx + 1}>{lang === 'en' ? `Day ${idx + 1}` : label}</option>)}
           </select>
         </div>
-      </div> : <DatePicker label={isAnniversary ? '阳历日期' : '计划日期'} value={draft.plannedDate} today={today} onChange={plannedDate => patch({ plannedDate, repeatRule: plannedDate ? draft.repeatRule : 'none', remindDaysBefore: plannedDate ? draft.remindDaysBefore : null, remindTime: plannedDate ? draft.remindTime : null })} />}
+      </div> : <DatePicker label={isAnniversary ? tr(lang, '阳历日期', 'Solar date') : tr(lang, '计划日期', 'Planned date')} value={draft.plannedDate} today={today} onChange={plannedDate => patch({ plannedDate, repeatRule: plannedDate ? draft.repeatRule : 'none', remindDaysBefore: plannedDate ? draft.remindDaysBefore : null, remindTime: plannedDate ? draft.remindTime : null })} />}
       <div className="sp-check-row">
-        <label className="sp-check-label"><input type="checkbox" checked={draft.important} onChange={e => patch({ important: e.target.checked })} /><span><strong className="star-dot">★</strong> 标记为重要</span></label>
-        {!isAnniversary && <button type="button" className="sp-inline-link" onClick={() => patch({ plannedDate: null, repeatRule: 'none', remindDaysBefore: null, remindTime: null })}>先放进待安排</button>}
+        <label className="sp-check-label"><input type="checkbox" checked={draft.important} onChange={e => patch({ important: e.target.checked })} /><span><strong className="star-dot">★</strong> {tr(lang, '标记为重要', 'Mark important')}</span></label>
+        {!isAnniversary && <button type="button" className="sp-inline-link" onClick={() => patch({ plannedDate: null, repeatRule: 'none', remindDaysBefore: null, remindTime: null })}>{tr(lang, '先放进待安排', 'Move to Inbox')}</button>}
       </div>
       {!isAnniversary && <>
         <label className="sp-field-row">
-          <span>专注分钟</span>
+          <span>{tr(lang, '专注分钟', 'Focus min')}</span>
           <input
             className="sp-input"
             type="number"
             min={1}
             max={240}
-            aria-label="任务专注分钟"
-            placeholder={`默认 ${defaultFocusMinutes} 分钟`}
+            aria-label={tr(lang, '任务专注分钟', 'Task focus minutes')}
+            placeholder={tr(lang, `默认 ${defaultFocusMinutes} 分钟`, `Default ${defaultFocusMinutes}m`)}
             value={draft.focusMinutes ?? ''}
             onChange={e => patch({ focusMinutes: e.target.value === '' ? null : e.target.valueAsNumber })}
           />
         </label>
         <label className="sp-field-row">
-          <span>休息分钟</span>
+          <span>{tr(lang, '休息分钟', 'Break min')}</span>
           <input
             className="sp-input"
             type="number"
             min={1}
             max={120}
-            aria-label="任务休息分钟"
-            placeholder={`默认 ${defaultBreakMinutes} 分钟`}
+            aria-label={tr(lang, '任务休息分钟', 'Task break minutes')}
+            placeholder={tr(lang, `默认 ${defaultBreakMinutes} 分钟`, `Default ${defaultBreakMinutes}m`)}
             value={draft.breakMinutes ?? ''}
             onChange={e => patch({ breakMinutes: e.target.value === '' ? null : e.target.valueAsNumber })}
           />
         </label>
         <label className="sp-field-row">
-          <span>专注结束</span>
+          <span>{tr(lang, '专注结束', 'On finish')}</span>
           <select
             className="sp-select"
-            aria-label="任务专注结束方式"
+            aria-label={tr(lang, '任务专注结束方式', 'Task focus end action')}
             value={draft.focusEndAction ?? ''}
             onChange={e => patch({ focusEndAction: (e.target.value || null) as FocusEndAction | null })}
           >
-            <option value="">跟随默认（{focusEndLabels[defaultFocusEndAction]}）</option>
-            <option value="none">仅提醒</option>
-            <option value="overlay">全屏休息遮罩</option>
-            <option value="lock_screen">强制系统锁屏</option>
+            <option value="">{tr(lang, `跟随默认（${focusEndLabels[defaultFocusEndAction]}）`, `Default (${focusEndLabels[defaultFocusEndAction]})`)}</option>
+            <option value="none">{tr(lang, '仅提醒', 'Reminder only')}</option>
+            <option value="overlay">{tr(lang, '全屏休息遮罩', 'Break overlay')}</option>
+            <option value="lock_screen">{tr(lang, '强制系统锁屏', 'Lock screen')}</option>
           </select>
         </label>
       </>}
       <label className="sp-field-row">
-        <span>重复</span>
+        <span>{tr(lang, '重复', 'Repeat')}</span>
         <select
           className="sp-select"
           value={draft.repeatRule}
@@ -205,18 +203,18 @@ export function TaskEditor({ task, today, inbox, preset = 'task', defaultFocusMi
             }
           }}
         >
-          <option value="none">不重复</option>
-          <option value="daily">每天</option>
-          <option value="weekdays">每个工作日</option>
-          <option value="weekly">每周</option>
-          <option value="yearly">每年（纪念日 / 节日）</option>
+          <option value="none">{tr(lang, '不重复', 'Never')}</option>
+          <option value="daily">{tr(lang, '每天', 'Daily')}</option>
+          <option value="weekdays">{tr(lang, '每个工作日', 'Weekdays')}</option>
+          <option value="weekly">{tr(lang, '每周', 'Weekly')}</option>
+          <option value="yearly">{tr(lang, '每年（纪念日 / 节日）', 'Yearly (Anniversary)')}</option>
         </select>
       </label>
       {hasScheduleDate && <label className="sp-field-row">
-        <span>提醒</span>
+        <span>{tr(lang, '提醒', 'Remind')}</span>
         <select
           className="sp-select"
-          aria-label="提前提醒"
+          aria-label={tr(lang, '提前提醒', 'Advance reminder')}
           value={remindEnabled ? String(draft.remindDaysBefore) : ''}
           onChange={e => {
             if (e.target.value === '') {
@@ -226,16 +224,16 @@ export function TaskEditor({ task, today, inbox, preset = 'task', defaultFocusMi
             }
           }}
         >
-          <option value="">不提醒</option>
-          <option value="0">当天提醒</option>
-          <option value="1">提前 1 天</option>
-          <option value="3">提前 3 天</option>
-          <option value="7">提前 7 天</option>
+          <option value="">{tr(lang, '不提醒', 'Off')}</option>
+          <option value="0">{tr(lang, '当天提醒', 'On the day')}</option>
+          <option value="1">{tr(lang, '提前 1 天', '1 day before')}</option>
+          <option value="3">{tr(lang, '提前 3 天', '3 days before')}</option>
+          <option value="7">{tr(lang, '提前 7 天', '7 days before')}</option>
         </select>
       </label>}
-      {hasScheduleDate && remindEnabled && <TimePicker label="提醒时间" value={draft.remindTime || '17:00'} onChange={remindTime => patch({ remindTime })} />}
-      <textarea className="sp-textarea" aria-label="任务备注" maxLength={5000} placeholder="备注或链接（可选）" rows={2} value={draft.note} onChange={e => patch({ note: e.target.value })} />
-      <div className="sp-actions"><button type="submit" className="btn-sage sp-submit-btn" disabled={saving || !draft.title.trim()}>{saving ? '正在保存…' : '保存'}</button></div>
+      {hasScheduleDate && remindEnabled && <TimePicker label={tr(lang, '提醒时间', 'Reminder time')} value={draft.remindTime || '17:00'} onChange={remindTime => patch({ remindTime })} />}
+      <textarea className="sp-textarea" aria-label={tr(lang, '任务备注', 'Task notes')} maxLength={5000} placeholder={tr(lang, '备注或链接（可选）', 'Notes or links (optional)')} rows={2} value={draft.note} onChange={e => patch({ note: e.target.value })} />
+      <div className="sp-actions"><button type="submit" className="btn-sage sp-submit-btn" disabled={saving || !draft.title.trim()}>{saving ? tr(lang, '正在保存…', 'Saving…') : tr(lang, '保存', 'Save')}</button></div>
     </div>
   </form>;
 }

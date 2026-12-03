@@ -321,14 +321,53 @@ fn close_break_overlay(app: tauri::AppHandle) -> Result<(), String> {
     Ok(())
 }
 
+// 2026-12-03：按语言构建系统托盘菜单，并在切换语言时同步更新。
+fn build_tray_menu(app: &tauri::AppHandle, lang: &str) -> Result<Menu<tauri::Wry>, tauri::Error> {
+    let entries = if lang == "en" {
+        [
+            ("show", "Show Lamby"),
+            ("hide", "Hide Lamby"),
+            ("quick_focus", "Quick Focus"),
+            ("dnd", "Toggle DND (1 hour)"),
+            ("skin", "Switch Pixel / Typing Sheep"),
+            ("mode", "Switch Pet / Capsule"),
+            ("reminders", "Pause / Resume Hydration"),
+            ("settings", "Settings"),
+            ("quit", "Quit Lamby"),
+        ]
+    } else {
+        [
+            ("show", "显示羊小隅"),
+            ("hide", "隐藏小羊"),
+            ("quick_focus", "快速专注（一键计时）"),
+            ("dnd", "切换会议免打扰（1 小时）"),
+            ("skin", "切换像素羊 / 敲键盘羊"),
+            ("mode", "切换桌宠 / 胶囊"),
+            ("reminders", "暂停 / 恢复喝水提醒"),
+            ("settings", "设置"),
+            ("quit", "退出羊小隅"),
+        ]
+    };
+    let mut items = Vec::with_capacity(entries.len());
+    for (name, title) in entries {
+        items.push(MenuItem::with_id(app, name, title, true, None::<&str>)?);
+    }
+    let refs: Vec<&dyn tauri::menu::IsMenuItem<_>> = items
+        .iter()
+        .map(|i| i as &dyn tauri::menu::IsMenuItem<_>)
+        .collect();
+    Menu::with_items(app, &refs)
+}
+
 #[tauri::command]
 fn dispatch(
     app: tauri::AppHandle,
     state: State<'_, Backend>,
     action: Action,
 ) -> Result<Snapshot, String> {
-    let (snapshot, trigger) = {
+    let (snapshot, trigger, lang_changed) = {
         let mut store = state.0.lock().map_err(error)?;
+        let prev_lang = store.settings.language.clone();
         store.dispatch(action, Local::now())?;
         if let Some(w) = app.get_webview_window("main") {
             w.set_always_on_top(store.settings.always_on_top)
@@ -339,9 +378,17 @@ fn dispatch(
             crate::keyboard::start_if_allowed(&app);
         }
         let trigger = store.take_focus_end_trigger();
+        let lang_changed = store.settings.language != prev_lang;
         let snapshot = store.snapshot(Local::now())?;
-        (snapshot, trigger)
+        (snapshot, trigger, lang_changed)
     };
+    if lang_changed {
+        if let Some(tray) = app.tray_by_id("lamby-tray") {
+            if let Ok(menu) = build_tray_menu(&app, &snapshot.settings.language) {
+                let _ = tray.set_menu(Some(menu));
+            }
+        }
+    }
     app.emit("snapshot", &snapshot).map_err(error)?;
     match trigger.as_deref() {
         Some("lock_screen") => lock_screen_now()?,
@@ -813,6 +860,7 @@ pub fn run() {
             let store = Store::open(&path.join("lamby.sqlite3"), Local::now())
                 .map_err(std::io::Error::other)?;
             let top = store.settings.always_on_top;
+            let initial_lang = store.settings.language.clone();
             crate::keyboard::set_enabled(store.settings.keyboard_reaction);
             app.manage(Backend(Mutex::new(store)));
             app.manage(ExternalAlerts(Mutex::new(VecDeque::new())));
@@ -840,25 +888,7 @@ pub fn run() {
                 }
                 fit_window(&w, 176.0, 150.0).map_err(std::io::Error::other)?;
             }
-            let mut items = Vec::new();
-            for (name, title) in [
-                ("show", "显示羊小隅"),
-                ("hide", "隐藏小羊"),
-                ("quick_focus", "快速专注（一键计时）"),
-                ("dnd", "切换会议免打扰（1 小时）"),
-                ("skin", "切换像素羊 / 敲键盘羊"),
-                ("mode", "切换桌宠 / 胶囊"),
-                ("reminders", "暂停 / 恢复喝水提醒"),
-                ("settings", "设置"),
-                ("quit", "退出羊小隅"),
-            ] {
-                items.push(MenuItem::with_id(app, name, title, true, None::<&str>)?);
-            }
-            let refs: Vec<&dyn tauri::menu::IsMenuItem<_>> = items
-                .iter()
-                .map(|i| i as &dyn tauri::menu::IsMenuItem<_>)
-                .collect();
-            let menu = Menu::with_items(app, &refs)?;
+            let menu = build_tray_menu(app.handle(), &initial_lang)?;
             #[cfg(target_os = "macos")]
             let icon = tauri::image::Image::from_bytes(include_bytes!("../icons/tray.png"))?;
             #[cfg(not(target_os = "macos"))]

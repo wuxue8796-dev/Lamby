@@ -1,7 +1,8 @@
+// 2026-12-03：专注计时条接入中英文双语，保持极简沙漏与悬停约剩分钟数交互。
 // 2026-12-01：按原型方案一落地「极简小沙漏 + 悬停显分钟」与「专注结束卡内一体化融合」，去跳秒分心并消除双浮窗叠放。
-// 2026-11-30：界面只显示后端计时结果，切换或收起不会重建计时器。
 import { useId } from 'react';
-import type { Focus, FocusEndAction, FocusEndPrompt, Send, Skin } from '../lib/types';
+import type { Focus, FocusEndAction, FocusEndPrompt, Language, Send, Skin } from '../lib/types';
+import { tr } from '../lib/i18n';
 import { Pet } from './Pet';
 import type { TypingState } from '../lib/useTypingReaction';
 
@@ -33,10 +34,11 @@ function HourglassIcon({ progress, running }: { progress: number; running: boole
   );
 }
 
-export function FocusBar({ focus: f, focusEndPrompt = null, skin, defaultFocusEndAction = 'none', typingState = 'idle', send, busy, onOpen, onDragStart, onDragMove }: {
+export function FocusBar({ focus: f, focusEndPrompt = null, skin, lang = 'zh', defaultFocusEndAction = 'none', typingState = 'idle', send, busy, onOpen, onDragStart, onDragMove }: {
   focus: Focus;
   focusEndPrompt?: FocusEndPrompt | null;
   skin: Skin;
+  lang?: Language;
   defaultFocusEndAction?: FocusEndAction;
   typingState?: TypingState;
   send: Send;
@@ -48,35 +50,38 @@ export function FocusBar({ focus: f, focusEndPrompt = null, skin, defaultFocusEn
   const finished = f.phase === 'finished';
   const remainingSeconds = Math.max(0, f.plannedSeconds - f.elapsedSeconds);
   const progress = finished ? 1 : f.plannedSeconds > 0 ? Math.min(1, f.elapsedSeconds / f.plannedSeconds) : 1;
-  const ambientLabel = finished || remainingSeconds === 0 ? '已完成' : `约 ${Math.max(1, Math.ceil(remainingSeconds / 60))}m`;
+  const ambientLabel = finished || remainingSeconds === 0
+    ? tr(lang, '已完成', 'Done')
+    : lang === 'en'
+      ? `~${Math.max(1, Math.ceil(remainingSeconds / 60))}m`
+      : `约 ${Math.max(1, Math.ceil(remainingSeconds / 60))}m`;
   const effectiveEnd = f.kind === 'focus' ? (f.endAction ?? defaultFocusEndAction) : 'none';
   const runningLabel = f.kind === 'break'
-    ? '休息中'
+    ? tr(lang, '休息中', 'On break')
     : effectiveEnd === 'lock_screen'
-      ? '专注中 · 到点锁屏'
+      ? tr(lang, '专注中 · 到点锁屏', 'Focusing · Lock at end')
       : effectiveEnd === 'overlay'
-        ? '专注中 · 到点休屏'
-        : '专注中';
+        ? tr(lang, '专注中 · 到点休屏', 'Focusing · Overlay at end')
+        : tr(lang, '专注中', 'Focusing');
   const prompt = finished ? focusEndPrompt : null;
   const isLockPrompt = prompt?.mode === 'lock_screen';
   const promptSeconds = prompt ? Math.max(1, prompt.remainingSeconds) : 0;
   const hintText = prompt
     ? isLockPrompt
-      ? '专注完成啦 · 准备锁屏'
-      : '专注完成啦 · 准备休息'
+      ? tr(lang, '专注完成啦 · 准备锁屏', 'Focus done · Locking soon')
+      : tr(lang, '专注完成啦 · 准备休息', 'Focus done · Break soon')
     : finished
-      ? '这段计时完成啦'
+      ? tr(lang, '这段计时完成啦', 'Session completed')
       : f.interrupted
-        ? '已保留进度，点击继续'
+        ? tr(lang, '已保留进度，点击继续', 'Progress saved, click to resume')
         : f.phase === 'paused'
-          ? '已暂停'
+          ? tr(lang, '已暂停', 'Paused')
           : runningLabel;
 
-  // 2026-12-01：专注卡支持按住拖动到任意屏幕角落，避开右侧控制键与底部操作按钮防止误触。
   return <section
     className="lamby-focus"
-    aria-label="专注计时"
-    title="按住拖动到任意角落 · 悬停查看大约剩余时间"
+    aria-label={tr(lang, '专注计时', 'Focus timer')}
+    title={tr(lang, '按住拖动到任意角落 · 悬停查看大约剩余时间', 'Drag to move · Hover to see remaining minutes')}
     onPointerDown={e => {
       if ((e.target as HTMLElement).closest('.focus-controls, .fc-countdown-box, .focus-finish-card')) return;
       onDragStart?.(e);
@@ -93,27 +98,31 @@ export function FocusBar({ focus: f, focusEndPrompt = null, skin, defaultFocusEn
         <div className="ft-hourglass-btn" aria-hidden="true">
           <HourglassIcon progress={progress} running={f.phase === 'running'} />
         </div>
-        <output className="ft-hover-min" aria-label="剩余时间">{ambientLabel}</output>
+        <output className="ft-hover-min" aria-label={tr(lang, '剩余时间', 'Remaining time')}>{ambientLabel}</output>
       </div>
       <div className="focus-controls">
-        {!finished && <button className="icon-btn" disabled={busy} aria-label={f.phase === 'paused' ? '继续专注' : '暂停专注'} onClick={() => void send({ op: f.phase === 'paused' ? 'resume_focus' : 'pause_focus' })}>{f.phase === 'paused' ? '▶' : '❚❚'}</button>}
-        <button className="icon-btn" disabled={busy} aria-label="结束计时" onClick={() => void send({ op: 'stop_focus' })}>■</button>
+        {!finished && <button className="icon-btn" disabled={busy} aria-label={f.phase === 'paused' ? tr(lang, '继续专注', 'Resume focus') : tr(lang, '暂停专注', 'Pause focus')} onClick={() => void send({ op: f.phase === 'paused' ? 'resume_focus' : 'pause_focus' })}>{f.phase === 'paused' ? '▶' : '❚❚'}</button>}
+        <button className="icon-btn" disabled={busy} aria-label={tr(lang, '结束计时', 'Stop timer')} onClick={() => void send({ op: 'stop_focus' })}>■</button>
       </div>
     </div>
     {prompt && <div className="fc-countdown-box" role="alert">
       <div className="fc-countdown-head">
-        <span>⏳ <strong>{promptSeconds}</strong> 秒后{isLockPrompt ? '强制锁屏' : '进入全屏休息'}…</span>
-        <button type="button" className="sp-inline-link fc-skip-link" disabled={busy} onClick={() => void send({ op: 'dismiss_focus_end_prompt' })}>{isLockPrompt ? '先不锁' : '先不休'}</button>
+        <span>
+          {lang === 'en'
+            ? <>⏳ <strong>{promptSeconds}</strong>s until {isLockPrompt ? 'screen lock' : 'break overlay'}…</>
+            : <>⏳ <strong>{promptSeconds}</strong> 秒后{isLockPrompt ? '强制锁屏' : '进入全屏休息'}…</>}
+        </span>
+        <button type="button" className="sp-inline-link fc-skip-link" disabled={busy} onClick={() => void send({ op: 'dismiss_focus_end_prompt' })}>{isLockPrompt ? tr(lang, '先不锁', 'Skip') : tr(lang, '先不休', 'Skip')}</button>
       </div>
       <div className="fc-progress-track" aria-hidden="true">
         <div className="fc-progress-bar" style={{ width: `${Math.max(0, Math.min(100, (promptSeconds / 10) * 100))}%` }} />
       </div>
       <div className="fc-btn-row">
-        <button type="button" className="btn-sage" disabled={busy} onClick={() => void send({ op: 'trigger_focus_end_now' })}>{isLockPrompt ? '立即锁屏' : '立即休息'}</button>
-        <button type="button" className="btn-ghost" disabled={busy} onClick={() => void send({ op: 'extend_focus', minutes: 5 })}>延后 5m</button>
-        <button type="button" className="btn-ghost" disabled={busy} onClick={() => void send({ op: 'complete_focused_task' })}>完成任务</button>
+        <button type="button" className="btn-sage" disabled={busy} onClick={() => void send({ op: 'trigger_focus_end_now' })}>{isLockPrompt ? tr(lang, '立即锁屏', 'Lock now') : tr(lang, '立即休息', 'Break now')}</button>
+        <button type="button" className="btn-ghost" disabled={busy} onClick={() => void send({ op: 'extend_focus', minutes: 5 })}>{tr(lang, '延后 5m', '+5m')}</button>
+        <button type="button" className="btn-ghost" disabled={busy} onClick={() => void send({ op: 'complete_focused_task' })}>{tr(lang, '完成任务', 'Done')}</button>
       </div>
     </div>}
-    {finished && !prompt && <div className="focus-finish-card"><div className="fc-btn-row">{f.kind === 'focus' ? <><button className="btn-sage" disabled={busy} onClick={() => void send({ op: 'complete_focused_task' })}>完成任务</button><button className="btn-ghost" disabled={busy} onClick={() => void send({ op: 'continue_focus' })}>继续专注</button><button className="btn-ghost" disabled={busy} onClick={() => void send({ op: 'start_break' })}>休息一下</button></> : <button className="btn-sage" onClick={async () => { if (await send({ op: 'stop_focus' })) onOpen(); }}>回到待办</button>}</div></div>}
+    {finished && !prompt && <div className="focus-finish-card"><div className="fc-btn-row">{f.kind === 'focus' ? <><button className="btn-sage" disabled={busy} onClick={() => void send({ op: 'complete_focused_task' })}>{tr(lang, '完成任务', 'Done')}</button><button className="btn-ghost" disabled={busy} onClick={() => void send({ op: 'continue_focus' })}>{tr(lang, '继续专注', 'Again')}</button><button className="btn-ghost" disabled={busy} onClick={() => void send({ op: 'start_break' })}>{tr(lang, '休息一下', 'Break')}</button></> : <button className="btn-sage" onClick={async () => { if (await send({ op: 'stop_focus' })) onOpen(); }}>{tr(lang, '回到待办', 'Back to tasks')}</button>}</div></div>}
   </section>;
 }

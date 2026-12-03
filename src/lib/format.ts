@@ -1,4 +1,7 @@
 // 2026-11-30：只处理显示格式，不推断任务归属和业务累计值。
+// 2026-12-03：日期与倒数天数格式统一支持中英文（zh / en），默认保持简体中文兼容。
+import type { Language } from './types';
+
 export function timer(seconds: number): string {
   const value = Math.max(0, Math.floor(seconds));
   return `${String(Math.floor(value / 60)).padStart(2, '0')}:${String(value % 60).padStart(2, '0')}`;
@@ -7,10 +10,10 @@ export function duration(seconds: number): string {
   if (seconds > 0 && seconds < 60) return `${seconds}s`;
   return `${Math.floor(seconds / 60)}m`;
 }
-export function dateLabel(date: string | null, today: string): string {
-  if (!date) return '待安排';
-  if (date === today) return '今天';
-  return new Intl.DateTimeFormat('zh-CN', { month: 'numeric', day: 'numeric', weekday: 'short' }).format(new Date(`${date}T12:00:00`));
+export function dateLabel(date: string | null, today: string, lang: Language = 'zh'): string {
+  if (!date) return lang === 'en' ? 'Inbox' : '待安排';
+  if (date === today) return lang === 'en' ? 'Today' : '今天';
+  return new Intl.DateTimeFormat(lang === 'en' ? 'en-US' : 'zh-CN', { month: 'numeric', day: 'numeric', weekday: 'short' }).format(new Date(`${date}T12:00:00`));
 }
 // 2026-12-01：空值或非法时间字符串安全兜底为空串，避免渲染气泡时间报错。
 export function clock(iso: string): string {
@@ -26,18 +29,19 @@ export const LUNAR_DAYS = [
   '十一', '十二', '十三', '十四', '十五', '十六', '十七', '十八', '十九', '二十',
   '廿一', '廿二', '廿三', '廿四', '廿五', '廿六', '廿七', '廿八', '廿九', '三十',
 ] as const;
-export function lunarLabel(month?: number | null, day?: number | null): string {
+export function lunarLabel(month?: number | null, day?: number | null, lang: Language = 'zh'): string {
   if (!month || !day) return '';
+  if (lang === 'en') return `M${month} D${day}`;
   const m = LUNAR_MONTHS[month - 1];
   const d = LUNAR_DAYS[day - 1];
   return m && d ? `${m}${d}` : '';
 }
-export function daysUntilLabel(date: string | null | undefined, today: string): string {
+export function daysUntilLabel(date: string | null | undefined, today: string, lang: Language = 'zh'): string {
   if (!date) return '';
   const diff = Math.round((new Date(`${date}T12:00:00`).getTime() - new Date(`${today}T12:00:00`).getTime()) / 86400000);
   if (Number.isNaN(diff)) return '';
-  if (diff === 0) return '今天';
-  if (diff === 1) return '明天';
-  if (diff > 1) return `还有 ${diff} 天`;
+  if (diff === 0) return lang === 'en' ? 'Today' : '今天';
+  if (diff === 1) return lang === 'en' ? 'Tomorrow' : '明天';
+  if (diff > 1) return lang === 'en' ? `In ${diff}d` : `还有 ${diff} 天`;
   return '';
 }
