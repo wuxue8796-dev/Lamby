@@ -2,7 +2,7 @@
 // 2026-12-03：新增 Claude Code 接入、提醒历史、全部已读与原生开机自启桌面调用入口。
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import type { Action, ExternalAlert, IntegrationConfig, IntegrationStatus, IntegrationTool, Snapshot } from './types';
+import type { Action, AgentActivity, ExternalAlert, IntegrationConfig, IntegrationStatus, IntegrationTool, Snapshot } from './types';
 import { previewSnapshot } from './preview';
 export const desktop = isTauri();
 export const preview = !desktop && import.meta.env.DEV && new URLSearchParams(location.search).has('preview');
@@ -67,6 +67,9 @@ export async function getExternalAlertHistory(): Promise<ExternalAlert[]> {
 }
 export async function clearExternalAlertHistory(): Promise<ExternalAlert[]> {
   return desktop ? invoke<ExternalAlert[]>('clear_external_alert_history') : [];
+}
+export async function getAgentActivity(): Promise<AgentActivity> {
+  return desktop ? invoke<AgentActivity>('get_agent_activity') : { workingCount: 0, workingApps: [] };
 }
 export async function focusExternalAlert(id: string, terminalId: string): Promise<ExternalAlert[]> {
   if (!desktop) return [];

@@ -33,6 +33,7 @@ vi.mock('../src/lib/api', () => ({
   }),
   getExternalAlerts: async () => [],
   getExternalAlertHistory: async () => [],
+  getAgentActivity: async () => ({ workingCount: 0, workingApps: [] }),
   clearExternalAlertHistory: async () => { state.clearHistory(); return []; },
   dismissAllExternalAlerts: async () => { state.dismissAllAlerts(); return []; },
   dismissExternalAlert: async (id: string) => { state.dismissAlert(id); return []; },
@@ -193,4 +194,58 @@ it('会议免打扰模式隐藏喝水气泡，且头部按钮可一键切换', a
   fireEvent.click(screen.getByRole('button', { name: '小羊：展开或收起待办' }));
   await act(async () => { fireEvent.click(screen.getByRole('button', { name: '关闭免打扰' })); });
   expect(state.dispatched).toHaveBeenCalledWith({ op: 'set_dnd', mode: 'off' });
+});
+// 2026-12-03：小羊 Agent 三态专属微状态（working 绿呼吸点与计数、blocked 暖黄感叹号、done 举蹄欢呼帧+撒花）及瞌睡动作帧。
+it('小羊按 Agent 状态呈现绿呼吸点、暖黄感叹号与完成举蹄撒花微动效', async () => {
+  const { container } = render(<App />);
+  await act(async () => {});
+  act(() => state.listeners.get('agent-activity')?.({ workingCount: 2, workingApps: ['Claude', 'Codex'] }));
+  expect(container.querySelector('.pet-working-badge')).toBeTruthy();
+  expect(screen.getByLabelText('2 个 Agent 运行中：Claude · Codex')).toBeTruthy();
+  expect(container.querySelector('.pet-working-num')?.textContent).toBe('2');
+
+  const t = new Date(2026, 11, 3, 11, 30, 0).toISOString();
+  act(() => state.listeners.get('external-alerts')?.([
+    { id: 'b1', source: 'claude', status: 'blocked', title: 'Claude 等待你的确认', body: '确认执行？', context: 'Lamby', terminalId: null, createdAt: t },
+  ]));
+  expect(container.querySelector('.pet-blocked-exclaim')?.textContent).toBe('!');
+  expect(container.querySelector('.pet-working-badge')).toBeNull();
+
+  act(() => state.listeners.get('external-alerts')?.([
+    { id: 'd9', source: 'codex', status: 'done', title: 'Codex 任务已完成', body: '全部测试通过', context: 'Lamby', terminalId: null, createdAt: t },
+  ]));
+  expect(frame()).toBe('/pets/lamby_celebrate.png');
+  expect(container.querySelectorAll('.pet-confetti i').length).toBe(6);
+  act(() => vi.advanceTimersByTime(1200));
+  expect(container.querySelector('.pet-confetti')).toBeNull();
+  expect(frame()).toBe('/pets/lamby_idle.png');
+});
+it('免打扰默认保持清醒待机仅挂月亮，连续 3 分钟无交互才自然打瞌睡并飘浮 zZz，按键立即唤醒', async () => {
+  state.snapshot!.dndActive = true;
+  state.snapshot!.settings.dndMode = '1h';
+  const { container } = render(<App />);
+  await act(async () => {});
+  // 免打扰默认仍为清醒待机态，只挂专属月亮 🌙
+  expect(frame()).toBe('/pets/lamby_idle.png');
+  expect(screen.getByLabelText('免打扰中')).toBeTruthy();
+  expect(container.querySelector('.pet-sleepy-zzz')).toBeNull();
+  fireEvent.keyDown(window, { key: 'a', code: 'KeyA' });
+  expect(frame()).toBe('/pets/lamby_tapL.png');
+  act(() => vi.advanceTimersByTime(160));
+  expect(frame()).toBe('/pets/lamby_idle.png');
+
+  // 关闭免打扰后，满 3 分钟无操作才自然进入鼻涕泡瞌睡帧，右上角飘 zZz（不挂月亮），按键立即醒来
+  state.snapshot!.dndActive = false;
+  state.snapshot!.settings.dndMode = 'off';
+  await act(async () => { state.listeners.get('snapshot')?.({ ...state.snapshot! }); });
+  expect(frame()).toBe('/pets/lamby_idle.png');
+  act(() => vi.advanceTimersByTime(180_000));
+  expect(frame()).toBe('/pets/lamby_sleepy.png');
+  expect(container.querySelector('.pet-sleepy-zzz')).toBeTruthy();
+  expect(screen.queryByLabelText('免打扰中')).toBeNull();
+  fireEvent.keyDown(window, { key: 'k', code: 'KeyK' });
+  expect(frame()).toBe('/pets/lamby_tapR.png');
+  expect(container.querySelector('.pet-sleepy-zzz')).toBeNull();
+  act(() => vi.advanceTimersByTime(160));
+  expect(frame()).toBe('/pets/lamby_idle.png');
 });

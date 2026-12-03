@@ -34,7 +34,7 @@
 | 中英文双语国际化文案（zh / en） | src/lib/i18n.ts |
 | 极简单色细线 SVG 图标 | src/components/Icons.tsx |
 | 克制提示音合成（WebAudio，离线零依赖） | src/lib/sound.ts |
-| 小羊形象与状态素材 | src/components/Pet.tsx |
+| 小羊形象、状态素材与 Agent 三态微动效 | src/components/Pet.tsx |
 | 窗口内与跨应用敲击动画与连击热度 | src/lib/useTypingReaction.ts |
 | 交互式产品原型与 UI/UX 演进记录 | prototype.html |
 

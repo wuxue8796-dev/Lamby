@@ -1,7 +1,7 @@
 // 2026-12-01：接入外部任务通知 Socket、Herdr 状态轮询与配置指令。
 // 2026-11-30：原生窗口、托盘与后台计时；形象切换不影响业务状态。
 use crate::integrations::{
-    self, ExternalAlert, IntegrationConfig, IntegrationStatus,
+    self, AgentActivity, ExternalAlert, IntegrationConfig, IntegrationStatus,
 };
 use crate::store::{Action, Snapshot, Store};
 use chrono::Local;
@@ -109,6 +109,35 @@ pub struct Backend(pub Mutex<Store>);
 pub struct ExternalAlerts(pub Mutex<VecDeque<ExternalAlert>>);
 // 2026-12-03：保留最近 30 条外部任务提醒历史，气泡点掉后仍可在面板中回看。
 pub struct ExternalAlertHistory(pub Mutex<VecDeque<ExternalAlert>>);
+// 2026-12-03：托管实时运行中的 AI Agent 活跃态（Herdr 实时快照 + CLI working 临时会话），驱动小羊绿呼吸点。
+pub struct AgentActivityState(pub Mutex<AgentActivityTracker>);
+#[derive(Default)]
+pub struct AgentActivityTracker {
+    herdr: AgentActivity,
+    cli_working: HashMap<String, (String, u64)>,
+    last_emitted: AgentActivity,
+}
+impl AgentActivityTracker {
+    fn snapshot(&mut self, now_ms: u64) -> AgentActivity {
+        self.cli_working
+            .retain(|_, (_, exp)| *exp > now_ms);
+        let mut working_count = self.herdr.working_count + self.cli_working.len();
+        let mut working_apps = self.herdr.working_apps.clone();
+        for (app, _) in self.cli_working.values() {
+            if !working_apps.contains(app) {
+                working_apps.push(app.clone());
+            }
+        }
+        if working_count == 0 {
+            working_apps.clear();
+        }
+        working_count = working_count.min(99);
+        AgentActivity {
+            working_count,
+            working_apps,
+        }
+    }
+}
 pub struct IntegrationState(pub Mutex<IntegrationConfig>);
 pub struct DoneDeduperState(pub Mutex<integrations::DoneDeduper>);
 
@@ -545,6 +574,66 @@ fn get_external_alert_history(
     Ok(state.0.lock().map_err(error)?.iter().cloned().collect())
 }
 
+// 2026-12-03：查询当前运行中的 AI Agent 摘要，并由辅助函数在变化时推送 agent-activity 事件。
+#[tauri::command]
+fn get_agent_activity(state: State<'_, AgentActivityState>) -> Result<AgentActivity, String> {
+    Ok(state.0.lock().map_err(error)?.snapshot(now_epoch_ms()))
+}
+
+fn emit_agent_activity_if_changed(app: &tauri::AppHandle, next: AgentActivity) {
+    let changed = app
+        .state::<AgentActivityState>()
+        .0
+        .lock()
+        .ok()
+        .is_some_and(|mut t| {
+            if t.last_emitted != next {
+                t.last_emitted = next.clone();
+                true
+            } else {
+                false
+            }
+        });
+    if changed {
+        let _ = app.emit("agent-activity", &next);
+    }
+}
+
+fn update_herdr_activity(app: &tauri::AppHandle, herdr: AgentActivity) {
+    let next = app
+        .state::<AgentActivityState>()
+        .0
+        .lock()
+        .ok()
+        .map(|mut t| {
+            t.herdr = herdr;
+            t.snapshot(now_epoch_ms())
+        });
+    if let Some(activity) = next {
+        emit_agent_activity_if_changed(app, activity);
+    }
+}
+
+fn update_cli_working(app: &tauri::AppHandle, key: String, app_label: Option<String>) {
+    let next = app
+        .state::<AgentActivityState>()
+        .0
+        .lock()
+        .ok()
+        .map(|mut t| {
+            let now_ms = now_epoch_ms();
+            if let Some(label) = app_label {
+                t.cli_working.insert(key, (label, now_ms + 5 * 60 * 1000));
+            } else {
+                t.cli_working.remove(&key);
+            }
+            t.snapshot(now_ms)
+        });
+    if let Some(activity) = next {
+        emit_agent_activity_if_changed(app, activity);
+    }
+}
+
 #[tauri::command]
 fn clear_external_alert_history(
     app: tauri::AppHandle,
@@ -840,6 +929,7 @@ pub fn run() {
             dismiss_all_external_alerts,
             get_external_alert_history,
             clear_external_alert_history,
+            get_agent_activity,
             get_autostart,
             set_autostart,
             focus_external_alert,
@@ -865,6 +955,7 @@ pub fn run() {
             app.manage(Backend(Mutex::new(store)));
             app.manage(ExternalAlerts(Mutex::new(VecDeque::new())));
             app.manage(ExternalAlertHistory(Mutex::new(VecDeque::new())));
+            app.manage(AgentActivityState(Mutex::new(AgentActivityTracker::default())));
             app.manage(IntegrationState(Mutex::new(integration_cfg)));
             app.manage(DoneDeduperState(Mutex::new(integrations::DoneDeduper::default())));
             if let Some(w) = app.get_webview_window("main") {
@@ -916,7 +1007,26 @@ pub fn run() {
             let handle = app.handle().clone();
             crate::keyboard::start_if_allowed(&handle);
             // 2026-12-01：接收外部通知后按短窗口去重并推送到气泡与系统通知。
+            // 2026-12-03：支持 --status working 仅点亮小羊绿呼吸指示点而不打扰弹窗，收到 done/blocked 自动清除对应 working 态。
             fn dispatch_incoming_alert(sock_handle: &tauri::AppHandle, alert: ExternalAlert) {
+                let cli_key = format!(
+                    "{}:{}",
+                    alert.source,
+                    alert.terminal_id.as_deref().unwrap_or("")
+                );
+                if alert.status == "working" {
+                    let label = match alert.source.as_str() {
+                        "claude" => "Claude",
+                        "codex" => "Codex",
+                        "gemini" => "Gemini",
+                        "herdr" => "Herdr",
+                        _ => "Agent",
+                    }
+                    .to_string();
+                    update_cli_working(sock_handle, cli_key, Some(label));
+                    return;
+                }
+                update_cli_working(sock_handle, cli_key, None);
                 let suppress_os = if alert.status == "done" {
                     if let Some(ref tid) = alert.terminal_id {
                         sock_handle
@@ -1030,6 +1140,7 @@ pub fn run() {
                             prev_states.clear();
                             initialized = false;
                             reconcile_herdr_queue(&herdr_handle, &[], true);
+                            update_herdr_activity(&herdr_handle, AgentActivity::default());
                             continue;
                         }
                         let home = integrations::user_home_dir();
@@ -1043,6 +1154,7 @@ pub fn run() {
                             prev_states.clear();
                             initialized = false;
                             reconcile_herdr_queue(&herdr_handle, &[], true);
+                            update_herdr_activity(&herdr_handle, AgentActivity::default());
                             continue;
                         }
                         let path_env = std::env::var("PATH").ok();
@@ -1065,6 +1177,10 @@ pub fn run() {
                         let Ok(current) = integrations::parse_herdr_ls(&text) else {
                             continue;
                         };
+                        update_herdr_activity(
+                            &herdr_handle,
+                            integrations::summarize_herdr_working(&current),
+                        );
                         let new_alerts = integrations::diff_herdr_states(
                             &mut prev_states,
                             &mut initialized,

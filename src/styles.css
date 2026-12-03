@@ -889,3 +889,162 @@ input[type=checkbox]:focus-visible { outline: 2px solid rgba(111, 143, 118, 0.35
 .alert-history-item.done {border-color:rgba(111,143,118,0.38);background:rgba(230,239,232,0.34);}
 .alert-history-item .alert-body {font-size:11.5px;color:var(--text-secondary);line-height:1.5;margin:0;}
 .status-badge.blocked {background:var(--accent-warm-soft);color:#8C6423;}
+
+/* 2026-12-03：小羊 Agent 专属微状态（working 绿呼吸指示点 / blocked 暖黄感叹号轻摇 / done 轻跳撒花）。 */
+.pet-working-badge {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 6px;
+  min-width: 14px;
+  min-height: 14px;
+  border-radius: 999px;
+  background: rgba(250, 248, 245, 0.94);
+  border: 1px solid rgba(111, 143, 118, 0.36);
+  box-shadow: 0 2px 8px rgba(44, 46, 44, 0.12);
+  pointer-events: none;
+}
+.pet-working-dot {
+  position: relative;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent-sage);
+  display: inline-block;
+  flex-shrink: 0;
+}
+.pet-working-dot::after {
+  content: '';
+  position: absolute;
+  inset: -3px;
+  border-radius: 50%;
+  border: 1.5px solid var(--accent-sage);
+  opacity: 0;
+  animation: petWorkingPulse 2.1s ease-out infinite;
+}
+.pet-working-num {
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1;
+  color: var(--accent-sage-hover);
+  font-variant-numeric: tabular-nums;
+}
+@keyframes petWorkingPulse {
+  0% { transform: scale(0.75); opacity: 0.72; }
+  75% { transform: scale(1.75); opacity: 0; }
+  100% { transform: scale(1.75); opacity: 0; }
+}
+
+.pet-blocked-exclaim {
+  position: absolute;
+  top: 0;
+  right: 4px;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: linear-gradient(135deg, #F2C46D 0%, #E5B25D 100%);
+  color: #FFFFFF;
+  font-size: 12.5px;
+  font-weight: 800;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 2px solid var(--bg-canvas);
+  box-shadow: 0 3px 10px rgba(229, 178, 93, 0.45);
+  pointer-events: none;
+  transform-origin: bottom center;
+  animation: petExclaimWobble 1.6s ease-in-out infinite;
+}
+@keyframes petExclaimWobble {
+  0%, 100% { transform: translateY(0) rotate(0deg); }
+  20% { transform: translateY(-2.5px) rotate(-8deg); }
+  40% { transform: translateY(-1px) rotate(7deg); }
+  60% { transform: translateY(-2px) rotate(-4deg); }
+  80% { transform: translateY(0) rotate(0deg); }
+}
+
+.pet-confetti {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  overflow: visible;
+}
+.pet-confetti i {
+  position: absolute;
+  top: 28%;
+  left: 50%;
+  width: 6px;
+  height: 6px;
+  border-radius: 2px;
+  opacity: 0;
+  animation: petConfettiPop 1.05s cubic-bezier(0.18, 0.82, 0.28, 1) forwards;
+}
+.pet-confetti i.c1 { background: #6F8F76; --tx: -34px; --ty: -28px; --rot: -45deg; animation-delay: 0ms; }
+.pet-confetti i.c2 { background: #E5B25D; --tx: 34px; --ty: -26px; --rot: 50deg; border-radius: 50%; animation-delay: 30ms; }
+.pet-confetti i.c3 { background: #9BC0A4; --tx: -20px; --ty: -42px; --rot: 25deg; width: 5px; height: 5px; animation-delay: 60ms; }
+.pet-confetti i.c4 { background: #F0C97A; --tx: 22px; --ty: -40px; --rot: -35deg; width: 5px; height: 5px; animation-delay: 40ms; }
+.pet-confetti i.c5 { background: #6F8F76; --tx: -42px; --ty: -8px; --rot: 60deg; border-radius: 50%; width: 5px; height: 5px; animation-delay: 80ms; }
+.pet-confetti i.c6 { background: #E5B25D; --tx: 42px; --ty: -10px; --rot: -60deg; width: 6px; height: 4px; animation-delay: 70ms; }
+@keyframes petConfettiPop {
+  0% { opacity: 0; transform: translate(-50%, 0) scale(0.4) rotate(0deg); }
+  20% { opacity: 1; }
+  80% { opacity: 0.9; transform: translate(calc(-50% + var(--tx)), var(--ty)) scale(1) rotate(var(--rot)); }
+  100% { opacity: 0; transform: translate(calc(-50% + var(--tx)), calc(var(--ty) + 10px)) scale(0.75) rotate(calc(var(--rot) * 1.4)); }
+}
+/* 2026-12-03：欢呼帧与瞌睡帧均锚定键盘底部，切换动作时键盘不浮空不抖动。 */
+.pet-celebrate {
+  transform-origin: 50% 96%;
+  animation: petCelebratePop 0.42s cubic-bezier(0.22, 1, 0.36, 1);
+}
+@keyframes petCelebratePop {
+  0% { transform: scale(1, 1); }
+  35% { transform: scale(0.985, 1.022); }
+  70% { transform: scale(1.01, 0.992); }
+  100% { transform: scale(1, 1); }
+}
+.pet-sleepy {
+  transform-origin: 50% 96%;
+  animation: petSleepyBreath 3.6s ease-in-out infinite;
+}
+@keyframes petSleepyBreath {
+  0%, 100% { transform: scale(1, 1); }
+  50% { transform: scale(1.008, 0.986); }
+}
+
+/* 2026-12-03：自然瞌睡态右上角飘浮 zZz（与免打扰 🌙 严格分离，浅深色桌面均清晰可见）。 */
+.pet-sleepy-zzz {
+  position: absolute;
+  top: 2px;
+  right: 4px;
+  width: 24px;
+  height: 24px;
+  pointer-events: none;
+}
+.pet-sleepy-zzz i {
+  position: absolute;
+  font-style: normal;
+  font-weight: 800;
+  font-family: 'SF Pro Rounded', 'Nunito', system-ui, sans-serif;
+  color: #6B5242;
+  text-shadow: 0 1px 0 rgba(255, 253, 248, 0.96), 0 0 4px rgba(255, 253, 248, 0.92);
+  opacity: 0;
+  animation: petZzzFloat 2.7s ease-in-out infinite;
+}
+.pet-sleepy-zzz i.z1 { left: 2px; bottom: 2px; font-size: 11px; animation-delay: 0s; }
+.pet-sleepy-zzz i.z2 { left: 9px; bottom: 7px; font-size: 13px; animation-delay: 0.9s; }
+.pet-sleepy-zzz i.z3 { left: 15px; bottom: 13px; font-size: 10px; animation-delay: 1.8s; }
+@keyframes petZzzFloat {
+  0% { opacity: 0; transform: translate(0, 4px) scale(0.75) rotate(-6deg); }
+  25% { opacity: 0.95; }
+  75% { opacity: 0.8; transform: translate(3px, -7px) scale(1.04) rotate(6deg); }
+  100% { opacity: 0; transform: translate(5px, -12px) scale(0.92) rotate(10deg); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pet-working-dot::after, .pet-blocked-exclaim, .pet-confetti i, .pet-celebrate, .pet-sleepy, .pet-sleepy-zzz i { animation: none !important; }
+  .pet-sleepy-zzz i { opacity: 0.85; }
+}

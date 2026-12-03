@@ -68,6 +68,7 @@ export interface Reminder {kind:'routine'|'vocabulary'|'task_today'|'task_upcomi
 // 2026-12-01：外部任务提醒与工具接入协议（Herdr / Codex / Gemini / Claude / CLI）。
 export type IntegrationTool = 'codex' | 'gemini' | 'claude';
 export interface ExternalAlert {id:string;source:string;status:string;title:string;body:string;context?:string;terminalId:string|null;createdAt:string}
+export interface AgentActivity {workingCount:number;workingApps:string[]}
 export interface IntegrationConfig {enabled:boolean;herdrWatch:boolean;customHerdrBin:string;customCodexConfig:string;customGeminiHooks:string;customClaudeSettings:string}
 export interface IntegrationStatus {
   config:IntegrationConfig;notifyScript:string;herdrBin:string|null;herdrRunning:boolean;

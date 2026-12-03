@@ -20,4 +20,5 @@ it('产品原型 HTML 记录最新 UI/UX 交互与演进时间轴', () => {
   expect(proto).toContain('Claude Code');
   expect(proto).toContain('.v3-bubble.done');
   expect(proto).toContain('v3JumpToModules');
+  expect(proto).toContain('v3-pet-mood-stage');
 });

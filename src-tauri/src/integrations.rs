@@ -79,6 +79,14 @@ pub struct HerdrAgentState {
     pub name: Option<String>,
 }
 
+// 2026-12-03：统一实时 Agent 运行中状态摘要，驱动小羊身旁的鼠尾草绿呼吸指示点。
+#[derive(Clone, Serialize, Deserialize, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentActivity {
+    pub working_count: usize,
+    pub working_apps: Vec<String>,
+}
+
 #[derive(Deserialize, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct IncomingPayload {
@@ -1151,6 +1159,25 @@ fn display_app(app: &str) -> &str {
     }
 }
 
+// 2026-12-03：从 Herdr 终端快照统计正在运行（working）的 Agent 数量与去重应用名。
+pub fn summarize_herdr_working(current: &[HerdrAgentState]) -> AgentActivity {
+    let mut working_count = 0usize;
+    let mut working_apps = Vec::new();
+    for item in current {
+        if item.status == "working" {
+            working_count += 1;
+            let label = display_app(&item.app).to_string();
+            if !working_apps.contains(&label) {
+                working_apps.push(label);
+            }
+        }
+    }
+    AgentActivity {
+        working_count,
+        working_apps,
+    }
+}
+
 // 2026-12-01：跨电脑探测 hc（herdr-core）可执行文件，用于读取终端标题、工作目录与屏幕确认信息。
 pub fn detect_hc_bin(
     herdr_bin: Option<&Path>,
@@ -2186,5 +2213,47 @@ mod tests {
         assert_eq!(parsed_after["model"], "claude-sonnet-4");
         assert_eq!(parsed_after["hooks"]["Stop"].as_array().unwrap().len(), 1);
         assert!(parsed_after["hooks"].get("Notification").is_none());
+    }
+
+    // 2026-12-03：统计 Herdr 中正在运行的 Agent 数量与去重应用名，驱动小羊绿呼吸指示点。
+    #[test]
+    fn summarize_herdr_working_counts_and_deduplicates_apps() {
+        let states = vec![
+            HerdrAgentState {
+                terminal: "t1".into(),
+                app: "claude-code".into(),
+                status: "working".into(),
+                space_name: "Lamby".into(),
+                tab_name: "1".into(),
+                name: None,
+            },
+            HerdrAgentState {
+                terminal: "t2".into(),
+                app: "codex".into(),
+                status: "working".into(),
+                space_name: "Lamby".into(),
+                tab_name: "2".into(),
+                name: None,
+            },
+            HerdrAgentState {
+                terminal: "t3".into(),
+                app: "claude".into(),
+                status: "working".into(),
+                space_name: "Lamby".into(),
+                tab_name: "3".into(),
+                name: None,
+            },
+            HerdrAgentState {
+                terminal: "t4".into(),
+                app: "gemini".into(),
+                status: "idle".into(),
+                space_name: "Lamby".into(),
+                tab_name: "4".into(),
+                name: None,
+            },
+        ];
+        let summary = summarize_herdr_working(&states);
+        assert_eq!(summary.working_count, 3);
+        assert_eq!(summary.working_apps, vec!["Claude", "Codex"]);
     }
 }
