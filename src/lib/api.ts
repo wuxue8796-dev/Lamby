@@ -1,7 +1,8 @@
 // 2026-11-30：所有桌面数据与命令的唯一调用入口；浏览器预览明确只读。
+// 2026-12-03：新增 Claude Code 接入、提醒历史、全部已读与原生开机自启桌面调用入口。
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import type { Action, ExternalAlert, IntegrationConfig, IntegrationStatus, Snapshot } from './types';
+import type { Action, ExternalAlert, IntegrationConfig, IntegrationStatus, IntegrationTool, Snapshot } from './types';
 import { previewSnapshot } from './preview';
 export const desktop = isTauri();
 export const preview = !desktop && import.meta.env.DEV && new URLSearchParams(location.search).has('preview');
@@ -46,16 +47,26 @@ export async function speak(text:string):Promise<void>{
 
 // 2026-12-01：外部任务提醒与跨电脑路径配置统一桌面调用入口。
 const defaultIntegrationStatus: IntegrationStatus = {
-  config: { enabled: true, herdrWatch: true, customHerdrBin: '', customCodexConfig: '', customGeminiHooks: '' },
+  config: { enabled: true, herdrWatch: true, customHerdrBin: '', customCodexConfig: '', customGeminiHooks: '', customClaudeSettings: '' },
   notifyScript: 'lamby-notify', herdrBin: null, herdrRunning: false,
   codexConfigPath: '~/.codex/config.toml', codexDetected: false, codexConnected: false,
   geminiHooksPath: '~/.gemini/config/hooks.json', geminiDetected: false, geminiConnected: false,
+  claudeSettingsPath: '~/.claude/settings.json', claudeDetected: false, claudeConnected: false,
 };
 export async function getExternalAlerts(): Promise<ExternalAlert[]> {
   return desktop ? invoke<ExternalAlert[]>('get_external_alerts') : [];
 }
 export async function dismissExternalAlert(id: string): Promise<ExternalAlert[]> {
   return desktop ? invoke<ExternalAlert[]>('dismiss_external_alert', { id }) : [];
+}
+export async function dismissAllExternalAlerts(): Promise<ExternalAlert[]> {
+  return desktop ? invoke<ExternalAlert[]>('dismiss_all_external_alerts') : [];
+}
+export async function getExternalAlertHistory(): Promise<ExternalAlert[]> {
+  return desktop ? invoke<ExternalAlert[]>('get_external_alert_history') : [];
+}
+export async function clearExternalAlertHistory(): Promise<ExternalAlert[]> {
+  return desktop ? invoke<ExternalAlert[]>('clear_external_alert_history') : [];
 }
 export async function focusExternalAlert(id: string, terminalId: string): Promise<ExternalAlert[]> {
   if (!desktop) return [];
@@ -68,13 +79,21 @@ export async function saveIntegrationConfig(config: IntegrationConfig): Promise<
   if (!desktop) throw new Error('外部提醒配置需要在桌面客户端中保存。');
   return invoke<IntegrationStatus>('save_integration_config', { config });
 }
-export async function setToolIntegration(tool: 'codex' | 'gemini', connect: boolean): Promise<IntegrationStatus> {
+export async function setToolIntegration(tool: IntegrationTool, connect: boolean): Promise<IntegrationStatus> {
   if (!desktop) throw new Error('接入工具需要在桌面客户端中操作。');
   return invoke<IntegrationStatus>('set_tool_integration', { tool, connect });
 }
 export async function sendTestExternalAlert(): Promise<ExternalAlert[]> {
   if (!desktop) throw new Error('测试提醒需要在桌面客户端中触发。');
   return invoke<ExternalAlert[]>('send_test_external_alert');
+}
+// 2026-12-03：原生开机自启查询与切换入口。
+export async function getAutostart(): Promise<boolean> {
+  return desktop ? invoke<boolean>('get_autostart') : false;
+}
+export async function setAutostart(enabled: boolean): Promise<boolean> {
+  if (!desktop) throw new Error('开机自启需要在桌面客户端中设置。');
+  return invoke<boolean>('set_autostart', { enabled });
 }
 // 2026-12-01：全屏休息遮罩预览与关闭统一桌面调用入口。
 export async function previewBreakOverlay(): Promise<void> {

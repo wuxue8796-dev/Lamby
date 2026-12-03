@@ -7,11 +7,14 @@ import { TaskPanel } from '../src/components/TaskPanel';
 import { FocusBar } from '../src/components/FocusBar';
 import { SettingsPanel } from '../src/components/SettingsPanel';
 import { BreakOverlay } from '../src/components/BreakOverlay';
+import { RoutinePanel } from '../src/components/RoutinePanel';
+import { VocabularyPanel } from '../src/components/VocabularyPanel';
+import { OnboardingCard } from '../src/components/OnboardingCard';
 import { previewSnapshot } from '../src/lib/preview';
 import { duration, timer } from '../src/lib/format';
 const apiMocks = vi.hoisted(() => ({
   integrationStatus: {
-    config: { enabled: true, herdrWatch: true, customHerdrBin: '', customCodexConfig: '', customGeminiHooks: '' },
+    config: { enabled: true, herdrWatch: true, customHerdrBin: '', customCodexConfig: '', customGeminiHooks: '', customClaudeSettings: '' },
     notifyScript: '/mock/bin/lamby-notify',
     herdrBin: '/mock/bin/herdr-app',
     herdrRunning: true,
@@ -21,20 +24,28 @@ const apiMocks = vi.hoisted(() => ({
     geminiHooksPath: '/mock/.gemini/config/hooks.json',
     geminiDetected: true,
     geminiConnected: false,
+    claudeSettingsPath: '/mock/.claude/settings.json',
+    claudeDetected: true,
+    claudeConnected: false,
   },
   setToolIntegration: vi.fn(),
   sendTestExternalAlert: vi.fn().mockResolvedValue([]),
   previewBreakOverlay: vi.fn().mockResolvedValue(undefined),
   closeBreakOverlay: vi.fn().mockResolvedValue(undefined),
+  setAutostart: vi.fn().mockResolvedValue(true),
+  speak: vi.fn().mockResolvedValue(undefined),
   dispatch: vi.fn().mockResolvedValue(undefined),
   overlaySnapshot: null as ReturnType<typeof previewSnapshot> | null,
 }));
 vi.mock('../src/lib/api', () => ({
   keyboardPermission: async () => false,
   backup: vi.fn(),
+  getAutostart: async () => false,
+  setAutostart: async (enabled: boolean) => apiMocks.setAutostart(enabled),
+  speak: async (text: string) => apiMocks.speak(text),
   getIntegrations: async () => apiMocks.integrationStatus,
   saveIntegrationConfig: async (config: typeof apiMocks.integrationStatus.config) => ({ ...apiMocks.integrationStatus, config }),
-  setToolIntegration: (tool: 'codex' | 'gemini', connect: boolean) => apiMocks.setToolIntegration(tool, connect),
+  setToolIntegration: (tool: 'codex' | 'gemini' | 'claude', connect: boolean) => apiMocks.setToolIntegration(tool, connect),
   sendTestExternalAlert: async () => { apiMocks.sendTestExternalAlert(); return []; },
   previewBreakOverlay: async () => { await apiMocks.previewBreakOverlay(); },
   closeBreakOverlay: async () => { await apiMocks.closeBreakOverlay(); },
@@ -78,6 +89,7 @@ describe('任务与共享数据', () => {
     const snapshot = previewSnapshot(); snapshot.archivedTasks = [{ ...snapshot.tasks[0], archived: true }];
     const send = vi.fn().mockResolvedValue(true);
     render(<SettingsPanel snapshot={snapshot} send={send} onSnapshot={vi.fn()} onError={vi.fn()} />);
+    await userEvent.click(screen.getByRole('tab', { name: '模块与数据' }));
     await userEvent.click(screen.getByText('已归档任务（1）'));
     await userEvent.click(screen.getByText('恢复'));
     expect(send).toHaveBeenCalledWith({ op: 'restore_task', id: 'preview-1' });
@@ -188,33 +200,108 @@ describe('任务与共享数据', () => {
     render(<SettingsPanel snapshot={snapshot} send={vi.fn().mockResolvedValue(true)} onSnapshot={vi.fn()} onError={vi.fn()} />);
     expect(await screen.findByText(/选中 Lamby 点「-」移除再重新添加/)).toBeTruthy();
   });
-  // 2026-12-01：设置页展示动态探测路径，支持一键接入 Codex/Gemini 与发测试提醒。
-  it('外部任务提醒区块展示动态探测路径，支持一键接入与发送测试提醒', async () => {
-    apiMocks.setToolIntegration.mockResolvedValue({ ...apiMocks.integrationStatus, codexConnected: true });
+  // 2026-12-03：设置页 AI 提醒分组展示动态探测路径，支持 Claude Code / Codex / Gemini 一键接入与发测试提醒。
+  it('外部任务提醒区块展示动态探测路径，支持 Claude Code 与 Codex 一键接入及发送测试提醒', async () => {
+    apiMocks.setToolIntegration.mockResolvedValue({ ...apiMocks.integrationStatus, claudeConnected: true });
     render(<SettingsPanel snapshot={previewSnapshot()} send={vi.fn().mockResolvedValue(true)} onSnapshot={vi.fn()} onError={vi.fn()} />);
-    expect(await screen.findByText('/mock/.codex/config.toml')).toBeTruthy();
+    await userEvent.click(screen.getByRole('tab', { name: 'AI 提醒' }));
+    expect(await screen.findByText('/mock/.claude/settings.json')).toBeTruthy();
+    expect(screen.getByText('/mock/.codex/config.toml')).toBeTruthy();
     await userEvent.click(screen.getAllByRole('button', { name: '一键接入' })[0]);
-    expect(apiMocks.setToolIntegration).toHaveBeenCalledWith('codex', true);
+    expect(apiMocks.setToolIntegration).toHaveBeenCalledWith('claude', true);
     await userEvent.click(screen.getByRole('button', { name: '发条测试提醒' }));
     expect(apiMocks.sendTestExternalAlert).toHaveBeenCalled();
   });
-  // 2026-12-01：设置页支持选择“全屏休息遮罩”与“强制系统锁屏”，遮罩模式提供预览入口。
-  it('设置页支持切换专注结束方式并预览全屏休息遮罩', async () => {
+  // 2026-12-03：设置页专注与健康分组支持即时自动保存专注结束方式、预览遮罩与一键切换会议免打扰。
+  it('设置页支持即时切换专注结束方式、预览全屏休息遮罩与开启免打扰', async () => {
     const send = vi.fn().mockResolvedValue(true);
     const snapshot = previewSnapshot();
     render(<SettingsPanel snapshot={snapshot} send={send} onSnapshot={vi.fn()} onError={vi.fn()} />);
+    await userEvent.click(screen.getByRole('tab', { name: '专注与健康' }));
     const select = screen.getByLabelText('专注结束时');
     await userEvent.selectOptions(select, 'overlay');
+    expect(send).toHaveBeenCalledWith({
+      op: 'save_settings',
+      settings: { ...snapshot.settings, focusEndAction: 'overlay' },
+    });
     expect(screen.getByText(/全屏柔光遮罩进入休息倒计时/)).toBeTruthy();
     await userEvent.click(screen.getByRole('button', { name: '预览遮罩' }));
     expect(apiMocks.previewBreakOverlay).toHaveBeenCalled();
     await userEvent.selectOptions(select, 'lock_screen');
-    expect(screen.getByText(/自动锁定电脑屏幕/)).toBeTruthy();
-    await userEvent.click(screen.getByRole('button', { name: '保存设置' }));
     expect(send).toHaveBeenCalledWith({
       op: 'save_settings',
       settings: { ...snapshot.settings, focusEndAction: 'lock_screen' },
     });
+    await userEvent.click(screen.getByRole('button', { name: '静音 1 小时' }));
+    expect(send).toHaveBeenCalledWith({ op: 'set_dnd', mode: '1h' });
+  });
+  // 2026-12-03：无任务一键快速专注、固定计划一步打卡、英文翻卡快捷键与 30 秒首次引导。
+  it('待办面板支持无任务一键快速专注', async () => {
+    const send = vi.fn().mockResolvedValue(true);
+    const onFocus = vi.fn();
+    render(<TaskPanel view="today" onViewChange={vi.fn()} snapshot={previewSnapshot()} send={send} busy={false} onFocus={onFocus} />);
+    await userEvent.click(screen.getByRole('button', { name: '快速专注' }));
+    expect(send).toHaveBeenCalledWith({ op: 'start_quick_focus', minutes: null, title: null });
+    expect(onFocus).toHaveBeenCalled();
+  });
+  it('固定计划卡片支持左侧圆圈一步打卡完成', async () => {
+    const snap = previewSnapshot();
+    snap.routines.plans = [{ id: 'r1', draft: { title: '每天阅读', note: '', startDate: '2026-11-30', time: '20:00', weekdays: [1, 2, 3, 4, 5, 6, 7], focusMinutes: 25, remind: true, active: true }, expected: 7, completed: 0, skipped: 0 }];
+    snap.routines.days = [{ ruleId: 'r1', taskId: 't-r1', date: '2026-11-30', title: '每天阅读', time: '20:00', status: 'pending' }];
+    const send = vi.fn().mockResolvedValue(true);
+    render(<RoutinePanel snapshot={snap} send={send} busy={false} />);
+    await userEvent.click(screen.getByRole('button', { name: '今日一键打卡：每天阅读' }));
+    expect(send).toHaveBeenCalledWith({ op: 'routine_day', id: 'r1', date: '2026-11-30', status: 'completed', time: '20:00' });
+  });
+  it('英文翻卡复习支持 Space 揭晓、数字键 3 记住与 R 朗读快捷键', async () => {
+    const send = vi.fn().mockResolvedValue(true);
+    apiMocks.speak.mockClear();
+    render(<VocabularyPanel snapshot={previewSnapshot()} send={send} busy={false} onError={vi.fn()} />);
+    await userEvent.click(screen.getByRole('button', { name: '开始复习' }));
+    fireEvent.keyDown(window, { key: 'r' });
+    expect(apiMocks.speak).toHaveBeenCalledWith('habit');
+    fireEvent.keyDown(window, { key: ' ', code: 'Space' });
+    expect(screen.getByText('习惯')).toBeTruthy();
+    fireEvent.keyDown(window, { key: '3' });
+    expect(send).toHaveBeenCalledWith({ op: 'review_word', id: 'habit', grade: 'remember' });
+  });
+  it('首次启动引导自动展示探测到的 AI 工具并一步保存偏好与自启', async () => {
+    const send = vi.fn().mockResolvedValue(true);
+    const snap = previewSnapshot();
+    snap.settings.onboardingDone = false;
+    apiMocks.setAutostart.mockClear();
+    render(<OnboardingCard snapshot={snap} send={send} onError={vi.fn()} />);
+    expect(await screen.findByText('Claude Code')).toBeTruthy();
+    await userEvent.click(screen.getByText('像素羊宝宝'));
+    await userEvent.click(screen.getByLabelText('开机自动启动羊小隅'));
+    await userEvent.click(screen.getByRole('button', { name: '开始陪伴' }));
+    expect(apiMocks.setAutostart).toHaveBeenCalledWith(true);
+    await vi.waitFor(() => expect(send).toHaveBeenCalledWith({
+      op: 'save_settings',
+      settings: { ...snap.settings, skin: 'pixel', onboardingDone: true },
+    }));
+  });
+  // 2026-12-03：验证设置页「模块与数据」支持三大自用模块（固定计划/英文/节日纪念）按需显隐，且关闭节日与纪念后隐藏首页入口。
+  it('设置页支持按需开关三大自用模块，关闭节日与纪念后隐藏待办页入口', async () => {
+    const send = vi.fn().mockResolvedValue(true);
+    const snap = previewSnapshot();
+    render(<SettingsPanel snapshot={snap} send={send} onSnapshot={vi.fn()} onError={vi.fn()} />);
+    await userEvent.click(screen.getByRole('tab', { name: '模块与数据' }));
+    await userEvent.click(screen.getByLabelText('显示「节日与纪念」阴历/阳历提醒'));
+    expect(send).toHaveBeenCalledWith({
+      op: 'save_settings',
+      settings: { ...snap.settings, showAnniversaries: false },
+    });
+
+    cleanup();
+    snap.settings.showAnniversaries = false;
+    snap.tasks.push({
+      id: 'anniv-hide-1', title: '中秋节', plannedDate: '2026-12-10', important: true, note: '', repeatRule: 'yearly',
+      ruleId: null, completedAt: null, completedDate: null, archived: false, createdAt: '2026-11-30T10:00:00+08:00', focusSeconds: 0,
+    });
+    snap.views.upcoming = ['anniv-hide-1'];
+    render(<TaskPanel view="today" onViewChange={vi.fn()} snapshot={snap} send={vi.fn().mockResolvedValue(true)} busy={false} onFocus={vi.fn()} />);
+    expect(screen.queryByRole('button', { name: /节日与纪念/ })).toBeNull();
   });
 });
 describe('专注状态', () => {

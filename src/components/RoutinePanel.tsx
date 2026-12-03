@@ -1,6 +1,6 @@
+// 2026-12-03：固定计划卡片新增一步打卡勾选圆圈，无需跳转二级页即可直接标记今日完成/撤销。
 // 2026-12-01：子页面统一接入 SubpageHeader 返回头与 sp-form 表单规范。
 // 2026-12-01：固定计划页去除底部重复的「今天的计划」，记录视图独立切换，卡片内展示今日状态角标。
-// 2026-11-30：按用户要求精简常驻说明小字，保留业务内容与操作反馈。
 // 2026-11-30：模板编辑与单日记录分开，暂停计划后历史仍可查看。
 import {useRef,useState} from 'react';
 import type {Snapshot,Send,RoutineDraft,RoutinePlan,RoutineDay} from '../lib/types';
@@ -72,8 +72,10 @@ export function RoutinePanel({snapshot:s,send,busy}:{snapshot:Snapshot;send:Send
   {!s.routines.plans.length&&<div className="empty-state">从一件想坚持的事开始</div>}
   {s.routines.plans.map(p=>{
    const todayDay=todayMap.get(p.id);
+   const isDone=todayDay?.status==='completed';
    return <div className={`routine-card ${p.draft.active?'':'paused'}`} key={p.id}>
     <div className="routine-card-head">
+     {todayDay&&<button type="button" className={`task-check routine-quick-check ${isDone?'done':''}`} aria-label={`${isDone?'撤销今日打卡':'今日一键打卡'}：${p.draft.title}`} title={isDone?'撤销今日完成':'一键打卡完成'} disabled={busy} onClick={()=>void send({op:'routine_day',id:todayDay.ruleId,date:todayDay.date,status:isDone?'pending':'completed',time:todayDay.time})}>{isDone?'✓':''}</button>}
      <button type="button" className="plain-content" title={p.draft.title} onClick={()=>setEditing(p)}>
       <strong>{p.draft.title}</strong>
       <span className="helper">{p.draft.time} · 每周 {p.draft.weekdays.map(d=>['一','二','三','四','五','六','日'][d-1]).join('、')} · {p.draft.focusMinutes} 分钟</span>

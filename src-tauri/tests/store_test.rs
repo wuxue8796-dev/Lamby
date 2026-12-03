@@ -826,3 +826,58 @@ fn desktop_elevate_overlay_window_runs_on_main_thread() {
         "elevate_overlay_window 必须通过 run_on_main_thread 调用 AppKit NSWindow API"
     );
 }
+
+// 2026-12-03：无任务一键快速专注支持自定义时长与续接，且计入今日专注时长。
+#[test]
+fn quick_focus_starts_records_and_continues_without_task() {
+    let mut s = Store::memory(now()).unwrap();
+    s.dispatch(
+        Action::StartQuickFocus {
+            minutes: Some(1),
+            title: Some("深度编码".into()),
+        },
+        now(),
+    )
+    .unwrap();
+    let f = s.snapshot(now()).unwrap().focus.unwrap();
+    assert!(f.task_id.is_none());
+    assert_eq!(f.title, "深度编码");
+    assert_eq!(f.planned_seconds, 60);
+
+    for sec in 1..=60 {
+        s.tick(now() + Duration::seconds(sec)).unwrap();
+    }
+    let after = s.snapshot(now() + Duration::seconds(60)).unwrap();
+    assert_eq!(after.focus.as_ref().unwrap().phase, "finished");
+    assert_eq!(after.stats.focus_seconds, 60);
+
+    s.dispatch(Action::ContinueFocus, now() + Duration::seconds(61))
+        .unwrap();
+    let next = s.snapshot(now() + Duration::seconds(61)).unwrap().focus.unwrap();
+    assert_eq!(next.title, "深度编码");
+    assert_eq!(next.planned_seconds, 60);
+    assert_eq!(next.phase, "running");
+}
+
+// 2026-12-03：会议免打扰（1 小时 / 持续）统一由后端抑制喝水提醒，并在 1 小时到期后自动复位。
+#[test]
+fn dnd_suppresses_hydration_and_auto_resets_after_one_hour() {
+    let mut s = Store::memory(now()).unwrap();
+    s.dispatch(Action::SetDnd { mode: "1h".into() }, now())
+        .unwrap();
+    let snap = s.snapshot(now()).unwrap();
+    assert!(snap.dnd_active);
+    assert_eq!(snap.settings.dnd_mode, "1h");
+
+    // 46 分钟后原本应触发 45 分钟喝水提醒，免打扰期内应被完全抑制。
+    let ev = s.tick(now() + Duration::minutes(46)).unwrap();
+    assert!(!ev.water_due);
+    assert!(!s.snapshot(now() + Duration::minutes(46)).unwrap().hydration.pending);
+
+    // 61 分钟后 1 小时免打扰自动到期复位。
+    s.tick(now() + Duration::minutes(61)).unwrap();
+    let expired = s.snapshot(now() + Duration::minutes(61)).unwrap();
+    assert!(!expired.dnd_active);
+    assert_eq!(expired.settings.dnd_mode, "off");
+    assert!(expired.settings.dnd_until.is_none());
+}

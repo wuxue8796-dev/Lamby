@@ -16,6 +16,14 @@ fn default_focus_end_action() -> String {
     "none".into()
 }
 
+fn default_true() -> bool {
+    true
+}
+
+fn default_dnd_mode() -> String {
+    "off".into()
+}
+
 #[derive(Clone, Serialize, Deserialize, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct Settings {
@@ -35,6 +43,21 @@ pub struct Settings {
     // 2026-12-01：专注结束后动作（none 仅提醒 / overlay 全屏休息遮罩 / lock_screen 强制系统锁屏）。
     #[serde(default = "default_focus_end_action")]
     pub focus_end_action: String,
+    // 2026-12-03：可选扩展模块显隐开关、克制提示音、首次引导完成态与会议免打扰配置（旧库与旧备份自动向前兼容）。
+    #[serde(default = "default_true")]
+    pub show_routines: bool,
+    #[serde(default = "default_true")]
+    pub show_vocabulary: bool,
+    #[serde(default = "default_true")]
+    pub show_anniversaries: bool,
+    #[serde(default)]
+    pub sound_enabled: bool,
+    #[serde(default = "default_true")]
+    pub onboarding_done: bool,
+    #[serde(default = "default_dnd_mode")]
+    pub dnd_mode: String,
+    #[serde(default)]
+    pub dnd_until: Option<String>,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -53,6 +76,13 @@ impl Default for Settings {
             keyboard_reaction: false,
             notifications_enabled: false,
             focus_end_action: default_focus_end_action(),
+            show_routines: true,
+            show_vocabulary: true,
+            show_anniversaries: true,
+            sound_enabled: false,
+            onboarding_done: true,
+            dnd_mode: default_dnd_mode(),
+            dnd_until: None,
         }
     }
 }
@@ -65,6 +95,12 @@ impl Settings {
         }
         if !["none", "overlay", "lock_screen"].contains(&self.focus_end_action.as_str()) {
             return Err("请选择有效的专注结束方式".into());
+        }
+        if !["off", "1h", "indefinite"].contains(&self.dnd_mode.as_str()) {
+            return Err("请选择有效的免打扰模式".into());
+        }
+        if let Some(until) = &self.dnd_until {
+            DateTime::parse_from_rfc3339(until).map_err(|_| "免打扰截止时间无效")?;
         }
         if !(1..=240).contains(&self.focus_minutes)
             || !(1..=120).contains(&self.break_minutes)
@@ -388,6 +424,8 @@ pub struct Snapshot {
     pub routines: crate::routines::Snapshot,
     pub vocabulary: crate::vocabulary::Snapshot,
     pub reminder: Option<crate::features::Reminder>,
+    // 2026-12-03：由后端单一入口统一计算当前是否处于免打扰期，前端不自行解析时间判断。
+    pub dnd_active: bool,
 }
 #[derive(Deserialize, Debug)]
 #[serde(tag = "op", rename_all = "snake_case", rename_all_fields = "camelCase")]
@@ -443,6 +481,11 @@ pub enum Action {
     StartFocus {
         task_id: String,
     },
+    // 2026-12-03：无任务一键快速专注（可自定义分钟与标题，省略时跟随全局专注时长）。
+    StartQuickFocus {
+        minutes: Option<i64>,
+        title: Option<String>,
+    },
     PauseFocus,
     ResumeFocus,
     StopFocus,
@@ -465,6 +508,10 @@ pub enum Action {
     },
     PauseReminders {
         paused: bool,
+    },
+    // 2026-12-03：统一设置会议/投屏免打扰模式（off / 1h / indefinite）。
+    SetDnd {
+        mode: String,
     },
 }
 #[derive(Default)]
@@ -564,7 +611,16 @@ impl Store {
                 "COMMIT;"
             )))?;
         }
-        let settings: Settings = Self::load(&conn, "settings")?.unwrap_or_default();
+        let loaded_settings: Option<Settings> = Self::load(&conn, "settings")?;
+        let mut settings = loaded_settings.clone().unwrap_or_default();
+        // 2026-12-03：仅全新初始化（未存过 settings 且无历史任务）展示 30 秒轻引导，老用户升级默认跳过。
+        if loaded_settings.is_none() {
+            let task_count: i64 =
+                db(conn.query_row("SELECT COUNT(*) FROM tasks", [], |r| r.get(0)))?;
+            if task_count == 0 {
+                settings.onboarding_done = false;
+            }
+        }
         settings.validate()?;
         // 2026-11-30：数据库中的 JSON null 代表没有专注，不应反序列化为 Focus。
         let mut focus: Option<Focus> = Self::load::<Option<Focus>>(&conn, "focus")?.flatten();
@@ -806,6 +862,7 @@ impl Store {
             })
             .optional())?
         .unwrap_or_default();
+        let dnd_active = self.is_dnd_active(now);
         Ok(Snapshot {
             today: date,
             tasks,
@@ -823,8 +880,22 @@ impl Store {
             daily_note,
             routines: routine_snapshot,
             vocabulary: crate::vocabulary::snapshot(&self.conn, now)?,
-            reminder: self.reminder(now)?,
+            reminder: if dnd_active { None } else { self.reminder(now)? },
+            dnd_active,
         })
+    }
+    // 2026-12-03：单一免打扰判定入口；供前端快照、提醒抑制与系统通知共用。
+    pub fn is_dnd_active(&self, now: DateTime<Local>) -> bool {
+        match self.settings.dnd_mode.as_str() {
+            "indefinite" => true,
+            "1h" => self
+                .settings
+                .dnd_until
+                .as_deref()
+                .and_then(|raw| DateTime::parse_from_rfc3339(raw).ok())
+                .is_some_and(|until| now < until.with_timezone(&Local)),
+            _ => false,
+        }
     }
     pub fn take_focus_end_trigger(&mut self) -> Option<String> {
         self.pending_focus_end_trigger.take()
@@ -939,12 +1010,18 @@ impl Store {
                 }
             }
         }
+        // 2026-12-03：1 小时免打扰到期后自动复位，避免用户忘记恢复提醒。
+        if self.settings.dnd_mode == "1h" && !self.is_dnd_active(now) {
+            self.settings.dnd_mode = "off".into();
+            self.settings.dnd_until = None;
+        }
+        let dnd_active = self.is_dnd_active(now);
         let deferred = self.settings.defer_during_focus
             && self
                 .focus
                 .as_ref()
                 .is_some_and(|f| f.kind == "focus" && f.phase != "finished");
-        if !self.settings.hydration_enabled || !self.in_water_hours(now) {
+        if dnd_active || !self.settings.hydration_enabled || !self.in_water_hours(now) {
             self.hydration.pending = false;
             if self.settings.hydration_enabled && self.hydration.next_at <= now {
                 self.hydration.next_at =
@@ -1058,7 +1135,7 @@ impl Store {
         self.focus = Some(Focus {
             id: id(),
             task_id: task.as_ref().map(|t| t.id.clone()),
-            title: task.map(|t| t.title).unwrap_or("休息一下，伸个懒腰".into()),
+            title: task.map(|t| t.title).unwrap_or_else(|| "快速专注".into()),
             kind: kind.into(),
             phase: "running".into(),
             planned_seconds: 60
@@ -1240,6 +1317,44 @@ impl Store {
                     self.focus_end_prompt = None;
                     self.begin(Some(t), "focus", now)?;
                 }
+                // 2026-12-03：无任务一键快速专注，遵循统一专注状态机、延后与结束保护逻辑。
+                Action::StartQuickFocus { minutes, title } => {
+                    if self.focus.as_ref().is_some_and(|f| f.phase != "finished") {
+                        return Err("已有一段专注或休息，请先结束它".into());
+                    }
+                    let mins = minutes.unwrap_or(self.settings.focus_minutes);
+                    if !(1..=240).contains(&mins) {
+                        return Err("专注时长需为 1–240 分钟".into());
+                    }
+                    let focus_title = title
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or("快速专注")
+                        .chars()
+                        .take(200)
+                        .collect::<String>();
+                    self.focus_end_prompt = None;
+                    self.focus = Some(Focus {
+                        id: id(),
+                        task_id: None,
+                        title: focus_title,
+                        kind: "focus".into(),
+                        phase: "running".into(),
+                        planned_seconds: 60 * mins,
+                        elapsed_seconds: 0,
+                        interrupted: false,
+                        recorded: false,
+                        recorded_seconds: 0,
+                        remainder_millis: 0,
+                        end_action: None,
+                        break_minutes: None,
+                    });
+                    if self.settings.defer_during_focus {
+                        self.hydration.pending = false;
+                    }
+                    self.last_tick = now;
+                }
                 Action::PauseFocus => {
                     if let Some(f) = self.focus.as_mut() {
                         if f.phase == "running" {
@@ -1274,7 +1389,7 @@ impl Store {
                     self.focus_end_prompt = None;
                 }
                 Action::ContinueFocus => {
-                    let f = self.focus.as_ref().ok_or("当前没有专注任务")?;
+                    let f = self.focus.clone().ok_or("当前没有专注任务")?;
                     if f.phase != "finished" {
                         return Err("请先结束当前计时".into());
                     }
@@ -1283,7 +1398,31 @@ impl Store {
                     }
                     let task = f.task_id.as_ref().map(|t| self.find_task(t)).transpose()?;
                     self.focus_end_prompt = None;
-                    self.begin(task, "focus", now)?;
+                    if task.is_some() {
+                        self.begin(task, "focus", now)?;
+                    } else {
+                        // 2026-12-03：无任务快速专注续接时保留原标题与原计划分钟数。
+                        let mins = (f.planned_seconds / 60).clamp(1, 240);
+                        self.focus = Some(Focus {
+                            id: id(),
+                            task_id: None,
+                            title: f.title,
+                            kind: "focus".into(),
+                            phase: "running".into(),
+                            planned_seconds: mins * 60,
+                            elapsed_seconds: 0,
+                            interrupted: false,
+                            recorded: false,
+                            recorded_seconds: 0,
+                            remainder_millis: 0,
+                            end_action: f.end_action,
+                            break_minutes: f.break_minutes,
+                        });
+                        if self.settings.defer_during_focus {
+                            self.hydration.pending = false;
+                        }
+                        self.last_tick = now;
+                    }
                 }
                 Action::StartBreak => {
                     if self.focus.as_ref().is_some_and(|f| f.phase != "finished") {
@@ -1358,6 +1497,24 @@ impl Store {
                     self.hydration.next_at =
                         now + Duration::minutes(self.settings.hydration_interval_minutes);
                 }
+                // 2026-12-03：会议/投屏免打扰统一控制入口，开启时立即收敛待确认喝水提示。
+                Action::SetDnd { mode } => match mode.as_str() {
+                    "off" => {
+                        self.settings.dnd_mode = "off".into();
+                        self.settings.dnd_until = None;
+                    }
+                    "1h" => {
+                        self.settings.dnd_mode = "1h".into();
+                        self.settings.dnd_until = Some((now + Duration::hours(1)).to_rfc3339());
+                        self.hydration.pending = false;
+                    }
+                    "indefinite" => {
+                        self.settings.dnd_mode = "indefinite".into();
+                        self.settings.dnd_until = None;
+                        self.hydration.pending = false;
+                    }
+                    _ => return Err("请选择有效的免打扰模式".into()),
+                },
                 Action::SaveSettings { settings } => {
                     settings.validate()?;
                     if settings.hydration_enabled != self.settings.hydration_enabled

@@ -8,6 +8,7 @@ pub mod store;
 pub use desktop::run;
 
 // 2026-11-30：独立领域模块共享同一个 SQLite 连接。
+pub mod autostart;
 mod features;
 pub mod integrations;
 pub mod lunar;

@@ -1,8 +1,8 @@
+// 2026-12-03：英文翻卡复习新增键盘快捷键（Space/Enter 揭晓，1/2/3 自评，R 朗读），提升桌面复习流畅度。
 // 2026-12-01：子页面统一接入 SubpageHeader 返回头与 sp-form 表单规范。
 // 2026-12-01：按原型方案一重构英文页，提醒设置与复习记录归位到复习卡，低频项收纳至更多菜单。
-// 2026-11-30：按用户要求精简常驻说明小字，保留业务内容与操作反馈。
 // 2026-11-30：词库与有限队列复习分离，必须先揭晓再评分，防止连续误触。
-import {useEffect,useRef,useState} from 'react';
+import {useCallback,useEffect,useRef,useState} from 'react';
 import type {Snapshot,Send,Word,WordDraft} from '../lib/types';
 import {speak} from '../lib/api';
 import {SubpageHeader} from './SubpageHeader';
@@ -27,11 +27,36 @@ export function VocabularyPanel({snapshot:s,send,busy,onError}:{snapshot:Snapsho
  const menuRef=useRef<HTMLDivElement>(null);const moreBtnRef=useRef<HTMLButtonElement>(null);
  // 2026-12-01：更多菜单支持点击外部关闭，避免遮挡列表。
  useEffect(()=>{if(!menuOpen)return;const outside=(event:PointerEvent)=>{if(!menuRef.current?.contains(event.target as Node))setMenuOpen(false);};document.addEventListener('pointerdown',outside);return ()=>document.removeEventListener('pointerdown',outside);},[menuOpen]);
- async function say(value:string){try{await speak(value);}catch(e){onError(String(e));}}
+ const say=useCallback(async (value:string)=>{try{await speak(value);}catch(e){onError(String(e));}},[onError]);
+ const gradeCurrentWord=useCallback(async (wordId:string,grade:'forget'|'fuzzy'|'remember')=>{
+  if(busy||working)return;
+  setWorking(true);
+  if(await send({op:'review_word',id:wordId,grade})){setQueue(q=>q.slice(1));setRevealed(false);}
+  setWorking(false);
+ },[busy,send,working]);
+ const currentReviewWord=mode==='review'?v.words.find(w=>w.id===queue[0]):undefined;
+ // 2026-12-03：翻卡复习快捷键（Space/Enter 揭晓，1 忘记 / 2 模糊 / 3 记住，R 朗读）。
+ useEffect(()=>{
+  if(mode!=='review'||!currentReviewWord)return;
+  const onKeyDown=(e:KeyboardEvent)=>{
+   if(e.metaKey||e.ctrlKey||e.altKey)return;
+   const target=e.target as HTMLElement|null;
+   if(target&&(target.tagName==='INPUT'||target.tagName==='TEXTAREA'))return;
+   if(e.key==='r'||e.key==='R'){e.preventDefault();void say(currentReviewWord.draft.text);return;}
+   if(!revealed&&(e.code==='Space'||e.key===' '||e.key==='Enter')){e.preventDefault();setRevealed(true);return;}
+   if(revealed){
+    if(e.key==='1'){e.preventDefault();void gradeCurrentWord(currentReviewWord.id,'forget');}
+    else if(e.key==='2'){e.preventDefault();void gradeCurrentWord(currentReviewWord.id,'fuzzy');}
+    else if(e.key==='3'){e.preventDefault();void gradeCurrentWord(currentReviewWord.id,'remember');}
+   }
+  };
+  window.addEventListener('keydown',onKeyDown);
+  return ()=>window.removeEventListener('keydown',onKeyDown);
+ },[mode,currentReviewWord,revealed,gradeCurrentWord,say]);
  function review(){setMenuOpen(false);setQueue(v.due.slice(0,v.preferences.batchSize));setRevealed(false);setMode('review');}
  if(editing)return <WordEditor key={editing==='new'?'new':editing.id} word={editing==='new'?undefined:editing} send={send} onClose={()=>setEditing(null)}/>;
  if(mode==='review'){
- const word=v.words.find(w=>w.id===queue[0]);return <div className="feature-body"><SubpageHeader title="复习词条" onBack={()=>setMode('library')}/>{word?<div className="flashcard"><div className="eyebrow">还剩 {queue.length} 个</div><h2>{word.draft.text}</h2><button className="pronounce" aria-label="朗读英文" onClick={()=>void say(word.draft.text)}>♬ 听发音</button>{revealed?<><p className="word-meaning">{word.draft.meaning}</p>{word.draft.example&&<p className="word-example">{word.draft.example}</p>}<div className="grade-buttons">{([['forget','忘记','10 分钟后'],['fuzzy','模糊','1 小时后'],['remember','记住','延长间隔']] as const).map(([grade,label,hint])=><button aria-label={label} className={grade==='remember'?'btn-sage':'btn-ghost'} key={grade} disabled={busy||working} onClick={async()=>{setWorking(true);if(await send({op:'review_word',id:word.id,grade})){setQueue(q=>q.slice(1));setRevealed(false);}setWorking(false);}}>{label}<small>{hint}</small></button>)}</div></>:<button className="btn-sage reveal-button" onClick={()=>setRevealed(true)}>查看释义</button>}</div>:<div className="empty-state">这一组复习完成啦<button className="btn-ghost" onClick={()=>setMode('library')}>回到词库</button></div>}</div>;
+ const word=currentReviewWord;return <div className="feature-body"><SubpageHeader title="复习词条" onBack={()=>setMode('library')}/>{word?<div className="flashcard"><div className="eyebrow">还剩 {queue.length} 个</div><h2>{word.draft.text}</h2><button className="pronounce" aria-label="朗读英文" onClick={()=>void say(word.draft.text)}>♬ 听发音</button>{revealed?<><p className="word-meaning">{word.draft.meaning}</p>{word.draft.example&&<p className="word-example">{word.draft.example}</p>}<div className="grade-buttons">{([['forget','忘记','10 分钟后'],['fuzzy','模糊','1 小时后'],['remember','记住','延长间隔']] as const).map(([grade,label,hint])=><button aria-label={label} className={grade==='remember'?'btn-sage':'btn-ghost'} key={grade} disabled={busy||working} onClick={()=>void gradeCurrentWord(word.id,grade)}>{label}<small>{hint}</small></button>)}</div><p className="kbd-hint">快捷键：1 忘记 · 2 模糊 · 3 记住 · R 朗读</p></>:<><button className="btn-sage reveal-button" onClick={()=>setRevealed(true)}>查看释义</button><p className="kbd-hint">快捷键：Space 查看释义 · R 朗读</p></>}</div>:<div className="empty-state">这一组复习完成啦<button className="btn-ghost" onClick={()=>setMode('library')}>回到词库</button></div>}</div>;
  }
  if(mode==='import')return <form className="task-editor" onSubmit={async e=>{e.preventDefault();setWorking(true);if(await send({op:'import_words',text})){setText('');setMode('library');}setWorking(false);}}><SubpageHeader title="批量收录" onBack={()=>setMode('library')}/><div className="sp-form"><textarea className="sp-textarea" aria-label="批量英文词条" placeholder={'英文\t释义\t例句（可选）\t标签（可选）\nhabit\t习惯\nkeep going\t坚持下去'} rows={6} required value={text} onChange={e=>setText(e.target.value)}/><div className="sp-actions"><button className="btn-sage sp-submit-btn" disabled={working||!text.trim()} type="submit">收录词条</button></div></div></form>;
  if(mode==='settings')return <form className="task-editor" onSubmit={async e=>{e.preventDefault();setWorking(true);if(await send({op:'save_review_preferences',preferences:prefs}))setMode('library');setWorking(false);}}><SubpageHeader title="复习提醒设置" onBack={()=>setMode('library')}/><div className="sp-form"><label className="sp-check-label"><input type="checkbox" checked={prefs.enabled} onChange={e=>setPrefs(p=>({...p,enabled:e.target.checked}))}/>开启复习提醒</label><label className="sp-field-row"><span>间隔分钟</span><input className="sp-input" required type="number" min={10} max={1440} value={prefs.intervalMinutes} onChange={e=>setPrefs(p=>({...p,intervalMinutes:e.target.valueAsNumber}))}/></label><TimePicker label="复习开始" value={prefs.start} onChange={start=>setPrefs(p=>({...p,start}))}/><TimePicker label="复习结束" value={prefs.end} onChange={end=>setPrefs(p=>({...p,end}))}/><label className="sp-field-row"><span>每天最多提醒</span><input className="sp-input" required type="number" min={1} max={20} value={prefs.dailyLimit} onChange={e=>setPrefs(p=>({...p,dailyLimit:e.target.valueAsNumber}))}/></label><label className="sp-field-row"><span>每组词数</span><input className="sp-input" required type="number" min={1} max={10} value={prefs.batchSize} onChange={e=>setPrefs(p=>({...p,batchSize:e.target.valueAsNumber}))}/></label><div className="sp-actions"><button className="btn-sage sp-submit-btn" disabled={working} type="submit">保存设置</button></div></div></form>;

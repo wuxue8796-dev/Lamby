@@ -5,9 +5,15 @@
 </p>
 
 > **Quietly by your side, in the corner of your screen.**  
-> A local-first, low-distraction desktop companion pet built with **Tauri 2 + Rust + React + SQLite** — typing reaction, focus timer with break protection, and real-time **AI Agent task-completion bubbles** (Herdr / Codex / Gemini / CLI).
+> A local-first, low-distraction desktop companion pet built with **Tauri 2 + Rust + React + SQLite** — **5.9 MB DMG / 10.22 MiB App**, typing reaction, focus timer with break protection, and real-time **AI Agent bubbles** (Claude Code / Codex / Gemini / Herdr / CLI).
 
 [![CI](https://github.com/wuxue8796-dev/Lamby/actions/workflows/ci.yml/badge.svg)](https://github.com/wuxue8796-dev/Lamby/actions/workflows/ci.yml)
+[![macOS DMG](https://img.shields.io/badge/macOS%20DMG-5.9%20MB-6F8F76.svg)](https://github.com/wuxue8796-dev/Lamby/releases)
+[![App Size](https://img.shields.io/badge/App%20Bundle-10.22%20MiB-5D7A63.svg)](https://github.com/wuxue8796-dev/Lamby/releases)
+[![Windows Installer](https://img.shields.io/badge/Windows%20Setup-3.8%20MB-6F8F76.svg)](https://github.com/wuxue8796-dev/Lamby/releases)
+[![Zero Telemetry](https://img.shields.io/badge/Network%20Telemetry-0%20Requests-2C2E2C.svg)](#privacy--macos-permissions)
+[![Auditable Keyboard](https://img.shields.io/badge/keyboard.rs-220%20Lines%20Auditable-E5B25D.svg)](./src-tauri/src/keyboard.rs)
+[![Tests](https://img.shields.io/badge/Automated%20Tests-100%20Passing-6F8F76.svg)](#installation--development)
 [![License: GPL v3](https://img.shields.io/badge/Code%20License-GPLv3-6F8F76.svg)](./LICENSE)
 [![Art License: All Rights Reserved](https://img.shields.io/badge/Artwork%20%26%20Brand-All%20Rights%20Reserved-E5B25D.svg)](./ART_LICENSE.md)
 [![Tech](https://img.shields.io/badge/Stack-Tauri%202%20%7C%20Rust%20%7C%20React%2019%20%7C%20SQLite-2C2E2C.svg)](#tech-stack--project-structure)
@@ -18,8 +24,19 @@
   <img src="./docs/demo.gif" alt="Lamby desktop companion, focus timer, full-screen break overlay, and AI Agent completion bubbles demo" width="900" />
 </p>
 <p align="center">
-  <sub>Corner companion with switchable skins (Typing Sheep / Pixel Sheep / Compact Capsule) · Per-task focus timer & 10s countdown · Full-screen soft break overlay · Codex / Gemini completion bubbles</sub>
+  <sub>Corner companion with switchable skins (Typing Sheep / Pixel Sheep / Compact Capsule) · Per-task & one-click quick focus · Full-screen soft break overlay · Claude Code / Codex / Gemini / Herdr bubbles</sub>
 </p>
+
+### Measured Footprint & Privacy Specs
+
+| Metric | Lamby (Measured) | Typical Electron Companion / Productivity Apps | Verification |
+| :--- | :--- | :--- | :--- |
+| **macOS DMG / `.app` Bundle** | **5.9 MB** DMG / **10.22 MiB** `.app` | 80–150 MB DMG / 150–300+ MiB `.app` | Native Tauri 2 + Rust (`lto = true`, `opt-level = "s"`, `strip = true`) — ~1/15 the size |
+| **Windows Installer** | **3.8 MB** NSIS `.exe` | 70–140 MB | Uses system WebView2, no bundled Chromium |
+| **Frontend Assets (gzip)** | **~110 KB** (100 KB JS + 9 KB CSS) | Several MB | React 19 + vanilla CSS, zero heavy UI library |
+| **Network & Telemetry** | **0 Requests / 0 Accounts / 0 Tracking** | Usually requires login or analytics SDKs | Zero HTTP crates in `Cargo.toml`; strict local-only CSP; single local SQLite WAL file |
+| **Global Typing Audit Surface** | **[220 lines of Rust](./src-tauri/src/keyboard.rs)** | Closed-source or opaque native bridges | Opt-in & off by default; emits keystroke pulse only, never reads characters or clipboard |
+| **Automated Test Coverage** | **100 Tests** (46 Frontend + 54 Rust) | — | Covers cross-midnight focus, main-thread AppKit guards, lossless Hook patching, and architecture guards |
 
 > [!NOTE]
 > **Actively Polishing**: Lamby is still in active early development — many UX details, window transitions, and cross-platform touches are continuously being refined, with regular updates on the way. Feel free to open an [Issue](https://github.com/wuxue8796-dev/Lamby/issues) if you run into rough edges or have ideas to share.
@@ -28,12 +45,12 @@
 
 ## Why Lamby?
 
-When coding or doing deep work, it's easy to end up juggling a to-do app, a Pomodoro timer, hydration reminders, and constantly switching terminals to check whether background **Codex / Gemini / Claude** agents have finished running.
+When coding or doing deep work, it's easy to end up juggling a to-do app, a Pomodoro timer, hydration reminders, and constantly switching terminals to check whether background **Claude Code / Codex / Gemini / Herdr** agents have finished or are waiting for approval.
 
 **Lamby** brings those daily rhythms into a calm little sheep tucked in the corner of your desktop:
-- **100% Local-First & Private**: All data lives in a local SQLite database. No account, no cloud sync, no telemetry.
-- **Auditable Permissions**: Optional cross-app typing animation is open-source and **only forwards keystroke pulses — it never reads, logs, or transmits typed characters**.
-- **Low-Distraction Design**: Soft sage-green and cream palette, using a minimalist hourglass + hover approximate minutes instead of an anxiety-inducing ticking second hand.
+- **Ultra-Lightweight & 100% Local-First**: **5.9 MB** macOS DMG (**10.22 MiB** `.app`), **3.8 MB** Windows installer. All data lives in a local SQLite database — zero accounts, zero cloud sync, zero telemetry.
+- **220-Line Auditable Permissions**: Optional cross-app typing animation is fully open-source in [keyboard.rs](./src-tauri/src/keyboard.rs) and **only forwards keystroke pulses — it never reads, logs, or transmits typed characters**.
+- **Low-Distraction & Modular**: Soft sage-green and cream palette, minimalist hourglass + hover approximate minutes, one-click Meeting DND, and optional hide/show toggles for Routines, Vocabulary, and Anniversaries.
 
 ---
 
@@ -41,27 +58,29 @@ When coding or doing deep work, it's easy to end up juggling a to-do app, a Pomo
 
 ### 1. Desktop Companion & Switchable Forms
 - **Two Switchable Skins**: Toggle seamlessly between the hand-drawn **Typing Sheep** and **Pixel Sheep** while sharing the same tasks and statistics.
-- **Pet / Capsule Mode**: Stays compact in any corner — click to expand the panel, drag anywhere, right-click for Settings.
+- **Pet / Capsule Mode & Native Autostart**: Stays compact in any corner — click to expand, drag anywhere, right-click for Settings, with zero-dependency OS autostart.
 - **Typing Reaction**: Reacts immediately inside the app; with optional macOS Input Monitoring enabled (off by default), taps along as you type in any application.
 
-### 2. Real-Time AI Agent Task-Completion Bubbles
-- **One-Click Integrations**: Enable **Codex** and **Gemini (Antigravity)** hooks directly in Settings, plus automatic status monitoring for **Herdr** terminal agents.
-- **Universal CLI Notifier**: Built-in `lamby-notify` helper lets any script, CI pipeline, or AI tool (e.g. Claude Code) pop a sheep bubble with one line:
+### 2. Real-Time AI Agent Completion & Approval Bubbles
+- **One-Click Lossless Hooks**: Connect **Claude Code** (`Stop` + `Notification` hooks), **Codex**, and **Gemini (Antigravity)** directly in Settings, plus automatic live monitoring for **Herdr** terminal agents.
+- **Green/Amber Symmetry & History**: Completed tasks pop in soft sage-green while approval prompts (`blocked`) break through hydration reminders in warm amber; browse queued alerts (`‹ 1/N ›`), mark all read, or review the last 30 alerts anytime.
+- **Universal CLI Notifier**: Built-in `lamby-notify` helper lets any script, CI pipeline, or AI tool pop a sheep bubble with one line:
   ```bash
   lamby-notify --source cli --title "Build Succeeded" --body "All tests passed"
   ```
 - **Jump Back to Pane**: Click **Go check (去看看)** on Herdr notifications to focus the exact terminal pane.
 
-### 3. Focus Timer & Break Protection
-- **Rust-Driven Background Timer**: Keeps running accurately when collapsed; auto-pauses on sleep/interruption without losing progress and splits cross-midnight sessions by calendar date.
+### 3. Focus Timer, Break Protection & Meeting DND
+- **One-Click Quick Focus & Rust Timer**: Start a taskless **Quick Focus** from the panel or tray; Rust keeps time accurately when collapsed, auto-pauses on sleep, and splits cross-midnight sessions by calendar date.
 - **Per-Task Focus Overrides**: Configure custom focus duration, break duration, and end-of-session actions per task.
-- **Anti-Burnout Safeguards**: Choose between **Reminder only**, **Full-screen soft break overlay** (with a 3-second hold emergency exit), or **System lock screen** — preceded by an inline 10-second countdown with a 5-minute snooze option.
-- **Hydration Reminders**: Customizable interval, active hours, weekdays-only option, and automatic deferral during focus sessions.
+- **Anti-Burnout Safeguards**: Choose between **Reminder only**, **Full-screen soft break overlay** (3-second hold emergency exit), or **System lock screen** — preceded by an inline 10-second countdown with a 5-minute snooze option and optional gentle offline WebAudio chimes.
+- **Meeting / Screen-Share DND & Hydration**: Mute hydration bubbles, chimes, and OS banners for 1 hour (auto-resets) or indefinitely with one click.
 
-### 4. Lightweight Daily Rhythm Tools
-- **Tasks & Solar/Lunar Anniversaries**: Today / Week / Celebrations & Anniversaries / Inbox / Done views, supporting yearly solar and Chinese lunar anniversaries with advance reminders.
-- **Weekly Routines**: Weekday habit templates with per-day completion, skip, time override, and two-week backfill without mutating past records.
-- **English Vocabulary & Spaced Repetition**: Capture words/phrases, batch-paste from spreadsheets (Tab-separated), review with spaced intervals, and listen via offline OS text-to-speech (macOS `say` / Windows `System.Speech`).
+### 4. Opt-In Daily Rhythm Modules
+- **Show Only What You Use**: Toggle **Weekly Routines**, **English Vocabulary**, and **Anniversaries** under **Settings → Modules & Data** (hiding keeps all local SQLite data intact).
+- **Tasks & Solar/Lunar Anniversaries**: Today / Week / Celebrations & Anniversaries / Inbox / Done views, with one-click daily summary copy.
+- **Weekly Routines**: Weekday habit templates with one-click check-off circles directly on cards, plus skip/reschedule history.
+- **English Vocabulary & Spaced Repetition**: Capture words/phrases, batch-paste from spreadsheets (Tab-separated), review with keyboard shortcuts (`Space` reveal, `1–3` grade, `R` pronounce), and offline OS speech.
 - **JSON Backup & Idempotent Merge**: Export/import full backups with idempotent cross-device merge and automatic online SQLite snapshots before schema migrations.
 
 ---

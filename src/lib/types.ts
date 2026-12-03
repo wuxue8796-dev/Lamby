@@ -1,7 +1,9 @@
 // 2026-11-30：前后端快照协议，视图归属与累计统计均由 Rust 提供。
+// 2026-12-03：扩展可选模块开关、提示音、首次引导态、会议免打扰、快速专注与 Claude Code 接入协议。
 export type Skin = 'pixel' | 'bongo';
 export type View = 'today' | 'week' | 'upcoming' | 'inbox' | 'done';
 export type FocusEndAction = 'none' | 'overlay' | 'lock_screen';
+export type DndMode = 'off' | '1h' | 'indefinite';
 export interface Settings {
   skin: Skin; compactMode: 'pet' | 'capsule'; alwaysOnTop: boolean;
   hydrationEnabled: boolean; hydrationIntervalMinutes: number; hydrationStart: string;
@@ -9,6 +11,14 @@ export interface Settings {
   focusMinutes: number; breakMinutes: number; keyboardReaction: boolean; notificationsEnabled: boolean;
   // 2026-12-01：专注结束后动作（仅提醒 / 全屏休息遮罩 / 强制系统锁屏）。
   focusEndAction: FocusEndAction;
+  // 2026-12-03：可选扩展模块显隐、克制提示音、首次引导态与会议免打扰配置。
+  showRoutines: boolean;
+  showVocabulary: boolean;
+  showAnniversaries: boolean;
+  soundEnabled: boolean;
+  onboardingDone: boolean;
+  dndMode: DndMode;
+  dndUntil: string | null;
 }
 export interface FocusEndPrompt { mode: 'overlay' | 'lock_screen'; remainingSeconds: number; taskTitle: string }
 // 2026-12-01：任务支持独立专注时长、独立休息时长、独立专注结束动作、阳历/阴历纪念日与提前提醒设置。
@@ -20,6 +30,7 @@ export interface Snapshot {
   routines:{plans:RoutinePlan[];days:RoutineDay[]};
   vocabulary:{words:Word[];due:string[];history:Review[];preferences:ReviewPreferences;reviewedToday:number;learned:number};
   reminder:Reminder|null;
+  dndActive: boolean;
   today: string; tasks: Task[]; archivedTasks: Task[]; views: Record<View, string[]>; settings: Settings;
   focus: Focus | null; focusEndPrompt: FocusEndPrompt | null; hydration: { pending: boolean; nextAt: string; paused: boolean };
   stats: { completedTasks: number; focusSeconds: number; waterCount: number }; dailyNote: string;
@@ -35,8 +46,10 @@ export type Action =
   | {op:'dismiss_reminder';snooze:boolean}
   | { op: 'create_task'; draft: TaskDraft } | { op: 'update_task'; id: string; draft: TaskDraft }
   | { op: 'toggle_task' | 'archive_task' | 'restore_task'; id: string } | { op: 'start_focus'; taskId: string }
+  | { op: 'start_quick_focus'; minutes?: number | null; title?: string | null }
   | { op: 'save_settings'; settings: Settings } | { op: 'save_note'; text: string }
   | { op: 'pause_reminders'; paused: boolean }
+  | { op: 'set_dnd'; mode: DndMode }
   | { op: 'extend_focus'; minutes: number }
   | { op: 'dismiss_focus_end_prompt' | 'trigger_focus_end_now' }
   | { op: 'move_overdue' | 'pause_focus' | 'resume_focus' | 'stop_focus' | 'complete_focused_task' | 'continue_focus' | 'start_break' | 'confirm_drink' | 'snooze_drink' };
@@ -50,11 +63,13 @@ export interface Word {id:string;draft:WordDraft;normalized:string;stage:number;
 export interface ReviewPreferences {enabled:boolean;intervalMinutes:number;start:string;end:string;dailyLimit:number;batchSize:number}
 export interface Review {id:string;wordId:string;grade:'forget'|'fuzzy'|'remember';at:string;nextAt:string}
 export interface Reminder {kind:'routine'|'vocabulary'|'task_today'|'task_upcoming';id:string;title:string;nextAt:string}
-// 2026-12-01：外部任务提醒与工具接入协议（Herdr / Codex / Gemini / CLI）。
+// 2026-12-01：外部任务提醒与工具接入协议（Herdr / Codex / Gemini / Claude / CLI）。
+export type IntegrationTool = 'codex' | 'gemini' | 'claude';
 export interface ExternalAlert {id:string;source:string;status:string;title:string;body:string;context?:string;terminalId:string|null;createdAt:string}
-export interface IntegrationConfig {enabled:boolean;herdrWatch:boolean;customHerdrBin:string;customCodexConfig:string;customGeminiHooks:string}
+export interface IntegrationConfig {enabled:boolean;herdrWatch:boolean;customHerdrBin:string;customCodexConfig:string;customGeminiHooks:string;customClaudeSettings:string}
 export interface IntegrationStatus {
   config:IntegrationConfig;notifyScript:string;herdrBin:string|null;herdrRunning:boolean;
   codexConfigPath:string;codexDetected:boolean;codexConnected:boolean;
   geminiHooksPath:string;geminiDetected:boolean;geminiConnected:boolean;
+  claudeSettingsPath:string;claudeDetected:boolean;claudeConnected:boolean;
 }

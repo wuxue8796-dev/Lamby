@@ -107,6 +107,8 @@ fn speak(text: String) -> Result<(), String> {
 }
 pub struct Backend(pub Mutex<Store>);
 pub struct ExternalAlerts(pub Mutex<VecDeque<ExternalAlert>>);
+// 2026-12-03：保留最近 30 条外部任务提醒历史，气泡点掉后仍可在面板中回看。
+pub struct ExternalAlertHistory(pub Mutex<VecDeque<ExternalAlert>>);
 pub struct IntegrationState(pub Mutex<IntegrationConfig>);
 pub struct DoneDeduperState(pub Mutex<integrations::DoneDeduper>);
 
@@ -413,6 +415,16 @@ fn push_and_notify(
     alert: ExternalAlert,
     send_os_notify: bool,
 ) -> Result<Vec<ExternalAlert>, String> {
+    let history = {
+        let state = app.state::<ExternalAlertHistory>();
+        let mut h = state.0.lock().map_err(error)?;
+        h.push_front(alert.clone());
+        while h.len() > 30 {
+            h.pop_back();
+        }
+        h.iter().cloned().collect::<Vec<_>>()
+    };
+    let _ = app.emit("external-alert-history", &history);
     let list = {
         let state = app.state::<ExternalAlerts>();
         let mut q = state.0.lock().map_err(error)?;
@@ -424,7 +436,7 @@ fn push_and_notify(
             .state::<Backend>()
             .0
             .lock()
-            .map(|s| s.settings.notifications_enabled)
+            .map(|s| s.settings.notifications_enabled && !s.is_dnd_active(Local::now()))
             .unwrap_or(false);
         if notify_os {
             let body = if alert.body.is_empty() {
@@ -461,6 +473,54 @@ fn dismiss_external_alert(
     };
     app.emit("external-alerts", &list).map_err(error)?;
     Ok(list)
+}
+
+// 2026-12-03：一键清空当前所有外部气泡（保留最近历史记录供回看）。
+#[tauri::command]
+fn dismiss_all_external_alerts(
+    app: tauri::AppHandle,
+    state: State<'_, ExternalAlerts>,
+) -> Result<Vec<ExternalAlert>, String> {
+    {
+        let mut q = state.0.lock().map_err(error)?;
+        q.clear();
+    }
+    let empty: Vec<ExternalAlert> = Vec::new();
+    app.emit("external-alerts", &empty).map_err(error)?;
+    Ok(empty)
+}
+
+// 2026-12-03：读取与清空外部任务提醒历史记录。
+#[tauri::command]
+fn get_external_alert_history(
+    state: State<'_, ExternalAlertHistory>,
+) -> Result<Vec<ExternalAlert>, String> {
+    Ok(state.0.lock().map_err(error)?.iter().cloned().collect())
+}
+
+#[tauri::command]
+fn clear_external_alert_history(
+    app: tauri::AppHandle,
+    state: State<'_, ExternalAlertHistory>,
+) -> Result<Vec<ExternalAlert>, String> {
+    {
+        let mut h = state.0.lock().map_err(error)?;
+        h.clear();
+    }
+    let empty: Vec<ExternalAlert> = Vec::new();
+    app.emit("external-alert-history", &empty).map_err(error)?;
+    Ok(empty)
+}
+
+// 2026-12-03：原生开机自启查询与设置入口。
+#[tauri::command]
+fn get_autostart() -> Result<bool, String> {
+    crate::autostart::is_enabled()
+}
+
+#[tauri::command]
+fn set_autostart(enabled: bool) -> Result<bool, String> {
+    crate::autostart::set_enabled(enabled)
 }
 
 #[tauri::command]
@@ -547,6 +607,15 @@ fn set_tool_integration(
                 integrations::disconnect_gemini(&hooks_path)?;
             }
         }
+        // 2026-12-03：支持 Claude Code settings.json 一键接入与无损断开。
+        "claude" => {
+            let settings_path = PathBuf::from(&status.claude_settings_path);
+            if connect {
+                integrations::connect_claude(&settings_path, &script)?;
+            } else {
+                integrations::disconnect_claude(&settings_path)?;
+            }
+        }
         _ => return Err("不支持的工具类型".into()),
     }
     Ok(integrations::inspect_status(&path, &config))
@@ -559,7 +628,7 @@ fn send_test_external_alert(app: tauri::AppHandle) -> Result<Vec<ExternalAlert>,
         source: "cli".into(),
         status: "done".into(),
         title: "外部任务提醒测试".into(),
-        body: "以后 Herdr、Codex 或 Gemini 跑完任务就会这样跳出来提醒你".into(),
+        body: "以后 Claude Code、Herdr、Codex 或 Gemini 跑完任务就会这样跳出来提醒你".into(),
         context: "Lamby · 测试".into(),
         terminal_id: None,
         created_at: Local::now().to_rfc3339(),
@@ -642,13 +711,14 @@ fn tray_action(app: &tauri::AppHandle, name: &str) {
             let _ = app.emit("open-settings", ());
         }
         "quit" => app.exit(0),
-        "mode" | "skin" | "reminders" => {
+        "mode" | "skin" | "reminders" | "quick_focus" | "dnd" => {
             let state = app.state::<Backend>();
             let mut s = match state.0.lock() {
                 Ok(s) => s,
                 Err(_) => return,
             };
             let mut settings = s.settings.clone();
+            let now = Local::now();
             let action = match name {
                 "skin" => {
                     settings.skin = if settings.skin == "pixel" {
@@ -668,17 +738,31 @@ fn tray_action(app: &tauri::AppHandle, name: &str) {
                     .into();
                     Action::SaveSettings { settings }
                 }
+                // 2026-12-03：托盘支持一键快速专注与会议免打扰（1 小时 / 取消）。
+                "quick_focus" => {
+                    show(app);
+                    Action::StartQuickFocus {
+                        minutes: None,
+                        title: None,
+                    }
+                }
+                "dnd" => {
+                    let next_mode = if s.is_dnd_active(now) { "off" } else { "1h" };
+                    Action::SetDnd {
+                        mode: next_mode.into(),
+                    }
+                }
                 _ => {
                     let paused = s
-                        .snapshot(Local::now())
+                        .snapshot(now)
                         .map(|v| !v.hydration.paused)
                         .unwrap_or(false);
                     Action::PauseReminders { paused }
                 }
             };
             match s
-                .dispatch(action, Local::now())
-                .and_then(|_| s.snapshot(Local::now()))
+                .dispatch(action, now)
+                .and_then(|_| s.snapshot(now))
             {
                 Ok(v) => {
                     let _ = app.emit("snapshot", &v);
@@ -706,6 +790,11 @@ pub fn run() {
             import_backup,
             get_external_alerts,
             dismiss_external_alert,
+            dismiss_all_external_alerts,
+            get_external_alert_history,
+            clear_external_alert_history,
+            get_autostart,
+            set_autostart,
             focus_external_alert,
             get_integrations,
             save_integration_config,
@@ -727,6 +816,7 @@ pub fn run() {
             crate::keyboard::set_enabled(store.settings.keyboard_reaction);
             app.manage(Backend(Mutex::new(store)));
             app.manage(ExternalAlerts(Mutex::new(VecDeque::new())));
+            app.manage(ExternalAlertHistory(Mutex::new(VecDeque::new())));
             app.manage(IntegrationState(Mutex::new(integration_cfg)));
             app.manage(DoneDeduperState(Mutex::new(integrations::DoneDeduper::default())));
             if let Some(w) = app.get_webview_window("main") {
@@ -754,6 +844,8 @@ pub fn run() {
             for (name, title) in [
                 ("show", "显示羊小隅"),
                 ("hide", "隐藏小羊"),
+                ("quick_focus", "快速专注（一键计时）"),
+                ("dnd", "切换会议免打扰（1 小时）"),
                 ("skin", "切换像素羊 / 敲键盘羊"),
                 ("mode", "切换桌宠 / 胶囊"),
                 ("reminders", "暂停 / 恢复喝水提醒"),
@@ -1032,7 +1124,7 @@ pub fn run() {
                             .map(|r| r.id.clone())
                             .unwrap_or_default();
                         let reminder_changed = reminder_id != last_reminder;
-                        if v.settings.notifications_enabled && reminder_changed {
+                        if v.settings.notifications_enabled && !v.dnd_active && reminder_changed {
                             if let Some(r) = &v.reminder {
                                 if s.claim_reminder_notification(&r.id, now)? {
                                     let _ = handle
@@ -1045,7 +1137,7 @@ pub fn run() {
                             }
                         }
                         last_reminder = reminder_id;
-                        if v.settings.notifications_enabled {
+                        if v.settings.notifications_enabled && !v.dnd_active {
                             if events.water_due {
                                 let _ = handle
                                     .notification()

@@ -18,6 +18,9 @@ pub struct IntegrationConfig {
     pub custom_herdr_bin: String,
     pub custom_codex_config: String,
     pub custom_gemini_hooks: String,
+    // 2026-12-03：支持 Claude Code settings.json 自定义路径覆盖。
+    #[serde(default)]
+    pub custom_claude_settings: String,
 }
 
 impl Default for IntegrationConfig {
@@ -28,6 +31,7 @@ impl Default for IntegrationConfig {
             custom_herdr_bin: String::new(),
             custom_codex_config: String::new(),
             custom_gemini_hooks: String::new(),
+            custom_claude_settings: String::new(),
         }
     }
 }
@@ -59,6 +63,10 @@ pub struct IntegrationStatus {
     pub gemini_hooks_path: String,
     pub gemini_detected: bool,
     pub gemini_connected: bool,
+    // 2026-12-03：Claude Code 探测路径与一键接入状态。
+    pub claude_settings_path: String,
+    pub claude_detected: bool,
+    pub claude_connected: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -124,6 +132,7 @@ pub fn save_config(app_dir: &Path, config: &IntegrationConfig) -> Result<(), Str
         custom_herdr_bin: config.custom_herdr_bin.trim().to_string(),
         custom_codex_config: config.custom_codex_config.trim().to_string(),
         custom_gemini_hooks: config.custom_gemini_hooks.trim().to_string(),
+        custom_claude_settings: config.custom_claude_settings.trim().to_string(),
     };
     let text = serde_json::to_string_pretty(&sanitized)
         .map_err(|e| format!("序列化集成配置失败：{e}"))?;
@@ -273,6 +282,39 @@ pub fn detect_gemini_hooks(
         || path.parent().is_some_and(|p| p.is_dir())
         || home.is_some_and(|h| h.join(".gemini").is_dir())
         || find_executable("agy", &extra, path_env).is_some();
+    (path, detected)
+}
+
+// 2026-12-03：跨电脑动态探测 Claude Code settings.json（支持自定义覆盖、CLAUDE_CONFIG_DIR 与默认 ~/.claude）。
+pub fn detect_claude_settings(
+    custom: &str,
+    home: Option<&Path>,
+    claude_dir: Option<&str>,
+    path_env: Option<&str>,
+) -> (PathBuf, bool) {
+    let path = if !custom.trim().is_empty() {
+        expand_tilde(custom, home)
+    } else if let Some(dir) = claude_dir.map(str::trim).filter(|s| !s.is_empty()) {
+        expand_tilde(dir, home).join("settings.json")
+    } else if let Some(h) = home {
+        h.join(".claude/settings.json")
+    } else {
+        PathBuf::from(".claude/settings.json")
+    };
+    let extra = home
+        .map(|h| {
+            vec![
+                h.join(".local/bin/claude.exe"),
+                h.join(".local/bin/claude"),
+                h.join(".claude/local/claude"),
+                PathBuf::from("/opt/homebrew/bin/claude"),
+                PathBuf::from("/usr/local/bin/claude"),
+            ]
+        })
+        .unwrap_or_default();
+    let detected = path.is_file()
+        || path.parent().is_some_and(|p| p.is_dir())
+        || find_executable("claude", &extra, path_env).is_some();
     (path, detected)
 }
 
@@ -432,7 +474,7 @@ def main() -> int:
         except Exception:
             pass
 
-    if meta.get("continuationActive") is True:
+    if meta.get("continuationActive") is True or meta.get("stop_hook_active") is True:
         return 0
 
     if not title:
@@ -441,7 +483,7 @@ def main() -> int:
         elif source == "gemini":
             title = "Gemini 任务已完成"
         elif source == "claude":
-            title = "Claude 任务已完成"
+            title = "Claude 等待你的确认" if status == "blocked" else "Claude 任务已完成"
         else:
             title = "任务已完成"
 
@@ -451,13 +493,14 @@ def main() -> int:
             meta.get("last-assistant-message")
             or meta.get("last_assistant_message")
             or meta.get("message")
+            or meta.get("title")
             or meta.get("summary")
             or ""
         )
         if msg:
             body = clean_markdown(str(msg))
-        elif meta.get("transcriptPath"):
-            body = read_gemini_reply(str(meta.get("transcriptPath")))
+        elif meta.get("transcriptPath") or meta.get("transcript_path"):
+            body = read_gemini_reply(str(meta.get("transcriptPath") or meta.get("transcript_path")))
         if not body:
             last_user = meta.get("lastUserInput") or meta.get("last_user_input") or ""
             cleaned_user = clean_markdown(str(last_user))
@@ -803,12 +846,175 @@ pub fn disconnect_gemini(hooks_path: &Path) -> Result<(), String> {
     fs::write(hooks_path, format!("{out}\n")).map_err(|e| format!("写入 hooks.json 失败：{e}"))
 }
 
+// 2026-12-03：检查 Claude Code settings.json 中是否已接入 lamby-notify Hook。
+fn hook_entry_has_lamby(entry: &Value) -> bool {
+    if entry
+        .get("command")
+        .and_then(|v| v.as_str())
+        .is_some_and(|c| c.contains("lamby-notify"))
+    {
+        return true;
+    }
+    entry
+        .get("hooks")
+        .and_then(|v| v.as_array())
+        .is_some_and(|arr| {
+            arr.iter().any(|h| {
+                h.get("command")
+                    .and_then(|v| v.as_str())
+                    .is_some_and(|c| c.contains("lamby-notify"))
+            })
+        })
+}
+
+pub fn is_claude_connected(content: &str) -> bool {
+    let Ok(val) = serde_json::from_str::<Value>(content) else {
+        return false;
+    };
+    let Some(hooks) = val.get("hooks").and_then(|v| v.as_object()) else {
+        return false;
+    };
+    ["Stop", "Notification"].iter().any(|event| {
+        hooks
+            .get(*event)
+            .and_then(|v| v.as_array())
+            .is_some_and(|arr| arr.iter().any(hook_entry_has_lamby))
+    })
+}
+
+// 2026-12-03：无损合并 Claude Code settings.json，为 Stop（完成）与 Notification（等待确认）挂载 lamby-notify。
+pub fn connect_claude(settings_path: &Path, script_path: &Path) -> Result<(), String> {
+    if let Some(parent) = settings_path.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("无法创建 Claude 配置目录：{e}"))?;
+    }
+    let mut root = if settings_path.exists() {
+        let raw =
+            fs::read_to_string(settings_path).map_err(|e| format!("读取 Claude 设置失败：{e}"))?;
+        if !raw.trim().is_empty() {
+            let backup = settings_path.with_extension("json.lamby-backup");
+            if !backup.exists() {
+                let _ = fs::write(&backup, &raw);
+            }
+            serde_json::from_str::<Value>(&raw)
+                .map_err(|e| format!("解析 Claude settings.json 失败：{e}"))?
+                .as_object()
+                .cloned()
+                .ok_or_else(|| "Claude settings.json 根节点必须为对象".to_string())?
+        } else {
+            Map::new()
+        }
+    } else {
+        Map::new()
+    };
+
+    let mut hooks = root
+        .get("hooks")
+        .and_then(|v| v.as_object())
+        .cloned()
+        .unwrap_or_default();
+
+    let stop_cmd = if cfg!(windows) {
+        format!(
+            "\"{}\" --source claude --status done --title \"Claude 任务已完成\"",
+            script_path.to_string_lossy()
+        )
+    } else {
+        format!(
+            "{} --source claude --status done --title 'Claude 任务已完成'",
+            posix_single_quote(&script_path.to_string_lossy())
+        )
+    };
+    let notify_cmd = if cfg!(windows) {
+        format!(
+            "\"{}\" --source claude --status blocked --title \"Claude 等待你的确认\"",
+            script_path.to_string_lossy()
+        )
+    } else {
+        format!(
+            "{} --source claude --status blocked --title 'Claude 等待你的确认'",
+            posix_single_quote(&script_path.to_string_lossy())
+        )
+    };
+
+    for (event, cmd) in [("Stop", stop_cmd), ("Notification", notify_cmd)] {
+        let mut arr = hooks
+            .get(event)
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default();
+        arr.retain(|item| !hook_entry_has_lamby(item));
+        arr.push(json!({
+            "hooks": [
+                {
+                    "type": "command",
+                    "command": cmd,
+                    "timeout": 5
+                }
+            ]
+        }));
+        hooks.insert(event.into(), Value::Array(arr));
+    }
+    root.insert("hooks".into(), Value::Object(hooks));
+    let out = serde_json::to_string_pretty(&Value::Object(root))
+        .map_err(|e| format!("序列化 Claude settings.json 失败：{e}"))?;
+    fs::write(settings_path, format!("{out}\n"))
+        .map_err(|e| format!("写入 Claude settings.json 失败：{e}"))
+}
+
+// 2026-12-03：无损断开 Claude Code 接入，仅移除 lamby-notify 条目，完整保留其余设置与其他 Hook。
+pub fn disconnect_claude(settings_path: &Path) -> Result<(), String> {
+    if !settings_path.exists() {
+        return Ok(());
+    }
+    let raw =
+        fs::read_to_string(settings_path).map_err(|e| format!("读取 Claude 设置失败：{e}"))?;
+    if raw.trim().is_empty() {
+        return Ok(());
+    }
+    let mut root = serde_json::from_str::<Value>(&raw)
+        .map_err(|e| format!("解析 Claude settings.json 失败：{e}"))?
+        .as_object()
+        .cloned()
+        .ok_or_else(|| "Claude settings.json 根节点必须为对象".to_string())?;
+    let Some(mut hooks) = root.get("hooks").and_then(|v| v.as_object()).cloned() else {
+        return Ok(());
+    };
+    let mut changed = false;
+    for event in ["Stop", "Notification"] {
+        if let Some(mut arr) = hooks.get(event).and_then(|v| v.as_array()).cloned() {
+            let before = arr.len();
+            arr.retain(|item| !hook_entry_has_lamby(item));
+            if arr.len() != before {
+                changed = true;
+                if arr.is_empty() {
+                    hooks.remove(event);
+                } else {
+                    hooks.insert(event.into(), Value::Array(arr));
+                }
+            }
+        }
+    }
+    if !changed {
+        return Ok(());
+    }
+    if hooks.is_empty() {
+        root.remove("hooks");
+    } else {
+        root.insert("hooks".into(), Value::Object(hooks));
+    }
+    let out = serde_json::to_string_pretty(&Value::Object(root))
+        .map_err(|e| format!("序列化 Claude settings.json 失败：{e}"))?;
+    fs::write(settings_path, format!("{out}\n"))
+        .map_err(|e| format!("写入 Claude settings.json 失败：{e}"))
+}
+
 pub fn inspect_status(app_dir: &Path, config: &IntegrationConfig) -> IntegrationStatus {
     let home = user_home_dir();
     let path_env = env::var("PATH").ok();
     let herdr_app_home = env::var("HERDR_APP_HOME").ok();
     let codex_home = env::var("CODEX_HOME").ok();
     let gemini_dir = env::var("GEMINI_CONFIG_DIR").ok();
+    let claude_dir = env::var("CLAUDE_CONFIG_DIR").ok();
 
     let herdr_bin = detect_herdr_bin(
         &config.custom_herdr_bin,
@@ -838,6 +1044,16 @@ pub fn inspect_status(app_dir: &Path, config: &IntegrationConfig) -> Integration
         .ok()
         .is_some_and(|c| is_gemini_connected(&c));
 
+    let (claude_path, claude_detected) = detect_claude_settings(
+        &config.custom_claude_settings,
+        home.as_deref(),
+        claude_dir.as_deref(),
+        path_env.as_deref(),
+    );
+    let claude_connected = fs::read_to_string(&claude_path)
+        .ok()
+        .is_some_and(|c| is_claude_connected(&c));
+
     IntegrationStatus {
         config: config.clone(),
         notify_script: notify_script_path(app_dir).to_string_lossy().to_string(),
@@ -849,6 +1065,9 @@ pub fn inspect_status(app_dir: &Path, config: &IntegrationConfig) -> Integration
         gemini_hooks_path: gemini_path.to_string_lossy().to_string(),
         gemini_detected,
         gemini_connected,
+        claude_settings_path: claude_path.to_string_lossy().to_string(),
+        claude_detected,
+        claude_connected,
     }
 }
 
@@ -1928,5 +2147,44 @@ mod tests {
         assert!(build_alert_from_tcp_line(valid, "wrong").is_err());
         let missing = r#"{"source":"gemini","status":"done","title":"无令牌"}"#;
         assert!(build_alert_from_tcp_line(missing, "secret-123").is_err());
+    }
+
+    // 2026-12-03：Claude Code settings.json 无损接入与断开，保留用户其余设置和其他 Hook，且重复接入幂等。
+    #[test]
+    fn claude_settings_preserves_existing_hooks_and_disconnects_cleanly() {
+        let dir = env::temp_dir().join(format!("lamby-claude-test-{}", Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let settings = dir.join("settings.json");
+        let script = dir.join("Application Support").join("lamby-notify");
+        fs::write(
+            &settings,
+            r#"{
+  "model": "claude-sonnet-4",
+  "hooks": {
+    "Stop": [
+      { "hooks": [{ "type": "command", "command": "/usr/local/bin/other-hook" }] }
+    ]
+  }
+}
+"#,
+        )
+        .unwrap();
+
+        connect_claude(&settings, &script).unwrap();
+        connect_claude(&settings, &script).unwrap();
+        let connected = fs::read_to_string(&settings).unwrap();
+        assert!(is_claude_connected(&connected));
+        let parsed: Value = serde_json::from_str(&connected).unwrap();
+        assert_eq!(parsed["model"], "claude-sonnet-4");
+        assert_eq!(parsed["hooks"]["Stop"].as_array().unwrap().len(), 2);
+        assert_eq!(parsed["hooks"]["Notification"].as_array().unwrap().len(), 1);
+
+        disconnect_claude(&settings).unwrap();
+        let after = fs::read_to_string(&settings).unwrap();
+        assert!(!is_claude_connected(&after));
+        let parsed_after: Value = serde_json::from_str(&after).unwrap();
+        assert_eq!(parsed_after["model"], "claude-sonnet-4");
+        assert_eq!(parsed_after["hooks"]["Stop"].as_array().unwrap().len(), 1);
+        assert!(parsed_after["hooks"].get("Notification").is_none());
     }
 }

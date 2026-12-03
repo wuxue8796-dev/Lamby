@@ -5,9 +5,15 @@
 </p>
 
 > **在一角，伴你每一天。**  
-> A local-first, low-distraction desktop companion pet built with **Tauri 2 + Rust + React + SQLite** — typing reaction, focus timer with break protection, and real-time **AI Agent task-completion bubbles** (Herdr / Codex / Gemini / CLI).
+> A local-first, low-distraction desktop companion pet built with **Tauri 2 + Rust + React + SQLite** — **5.9 MB DMG / 10.22 MiB App**, typing reaction, focus timer with break protection, and real-time **AI Agent task-completion bubbles** (Claude Code / Codex / Gemini / Herdr / CLI).
 
 [![CI](https://github.com/wuxue8796-dev/Lamby/actions/workflows/ci.yml/badge.svg)](https://github.com/wuxue8796-dev/Lamby/actions/workflows/ci.yml)
+[![macOS DMG](https://img.shields.io/badge/macOS%20DMG-5.9%20MB-6F8F76.svg)](https://github.com/wuxue8796-dev/Lamby/releases)
+[![App Size](https://img.shields.io/badge/App%20Bundle-10.22%20MiB-5D7A63.svg)](https://github.com/wuxue8796-dev/Lamby/releases)
+[![Windows Installer](https://img.shields.io/badge/Windows%20Setup-3.8%20MB-6F8F76.svg)](https://github.com/wuxue8796-dev/Lamby/releases)
+[![Zero Telemetry](https://img.shields.io/badge/Network%20Telemetry-0%20Requests-2C2E2C.svg)](#隐私与-macos-权限说明)
+[![Auditable Keyboard](https://img.shields.io/badge/keyboard.rs-220%20Lines%20Auditable-E5B25D.svg)](./src-tauri/src/keyboard.rs)
+[![Tests](https://img.shields.io/badge/Automated%20Tests-100%20Passing-6F8F76.svg)](#测试与打包)
 [![License: GPL v3](https://img.shields.io/badge/Code%20License-GPLv3-6F8F76.svg)](./LICENSE)
 [![Art License: All Rights Reserved](https://img.shields.io/badge/Artwork%20%26%20Brand-All%20Rights%20Reserved-E5B25D.svg)](./ART_LICENSE.md)
 [![Tech](https://img.shields.io/badge/Stack-Tauri%202%20%7C%20Rust%20%7C%20React%2019%20%7C%20SQLite-2C2E2C.svg)](#技术栈与目录结构)
@@ -18,8 +24,19 @@
   <img src="./docs/demo.gif" alt="羊小隅 Lamby 桌面陪伴、待办专注、全屏休息遮罩与 AI Agent 冒泡提醒演示" width="900" />
 </p>
 <p align="center">
-  <sub>桌角陪伴与双形态切换（敲键盘小羊 / 像素羊宝宝 / 待办胶囊） · 任务级专注与 10 秒倒数 · 全屏柔光休息遮罩 · Codex / Gemini 任务完成冒泡提醒</sub>
+  <sub>桌角陪伴与双形态切换（敲键盘小羊 / 像素羊宝宝 / 待办胶囊） · 任务级与一键快速专注 · 全屏柔光休息遮罩 · Claude Code / Codex / Gemini / Herdr 冒泡提醒</sub>
 </p>
+
+### 实测轻量与隐私数据一览
+
+| 指标维度 | 羊小隅 · Lamby（实测） | 常见 Electron 桌宠 / 效率软件 | 说明与可验证依据 |
+| :--- | :--- | :--- | :--- |
+| **macOS 安装包 / 解压体积** | **5.9 MB** DMG / **10.22 MiB** `.app` | 80–150 MB DMG / 150–300+ MiB `.app` | 原生 Tauri 2 + Rust（LTO + `opt-level="s"` + `strip`），约同类体积 1/15 |
+| **Windows 安装包体积** | **3.8 MB** NSIS `.exe` | 70–140 MB | 复用系统 WebView2，不捆绑 Chromium 内核 |
+| **前端资源体积（gzip）** | **~110 KB**（JS 100 KB + CSS 9 KB） | 数 MB 起步 | React 19 + 原生 CSS，零重型 UI 框架 |
+| **联网请求 / 遥测上报** | **0 次请求 / 0 账号 / 0 埋点** | 普遍需登录、云同步或含统计 SDK | `Cargo.toml` 零 HTTP 依赖，CSP 锁死本地 `ipc:`，单文件 SQLite WAL 存储 |
+| **跨应用打字权限审计** | 仅 **[220 行纯 Rust](./src-tauri/src/keyboard.rs)** | 闭源黑盒或复杂原生桥接 | 默认关闭，按需开启；仅发敲击脉冲，不读取键位字符、不碰剪贴板 |
+| **自动化验证覆盖** | **100 项**（46 前端 + 54 Rust） | — | 含跨天专注、主线程断言守卫、Hook 无损读写与架构单一入口守卫 |
 
 > [!NOTE]
 > **持续打磨中**：羊小隅目前仍处于早期迭代阶段，还有不少交互细节、窗口动效与跨平台体验正在陆续优化，项目会持续更新。使用中遇到任何问题或有顺手的建议，欢迎随时提 [Issue](https://github.com/wuxue8796-dev/Lamby/issues) 交流。
@@ -28,12 +45,12 @@
 
 ## 为什么做 Lamby？
 
-写代码或做日常工作时，常常同时开着待办软件、番茄钟、喝水提醒，还要频繁切窗口看后台跑着的 Codex / Gemini / Claude Agent 有没有干完活。
+写代码或做日常工作时，常常同时开着待办软件、番茄钟、喝水提醒，还要频繁切窗口看后台跑着的 **Claude Code / Codex / Gemini / Herdr** Agent 有没有干完活或卡在审批弹窗。
 
 **羊小隅（Lamby）**把这些日常节奏收进桌角一只安静的小羊里：
-- **纯本地、零上报**：所有数据存在本机 SQLite，无需注册账号，不上传任何隐私。
-- **可审计权限**：支持跨应用敲键盘互动，源码完全公开，**只传递敲击脉冲，不读取或记录任何输入字符**。
-- **低打扰陪伴**：柔和鼠尾草绿与奶白色配色，专注时用「极简小沙漏 + 悬停约剩分钟」替代焦虑跳秒。
+- **极致轻量、纯本地零上报**：macOS 安装包仅 **5.9 MB**（`.app` 仅 **10.22 MiB**），Windows 仅 **3.8 MB**；数据全部存在本机 SQLite，无需注册账号，不上传任何隐私。
+- **220 行源码可审计权限**：支持跨应用敲键盘互动，[keyboard.rs](./src-tauri/src/keyboard.rs) 仅 220 行完全公开，**只传递敲击脉冲，不读取或记录任何输入字符**。
+- **低打扰且可按需裁剪**：柔和鼠尾草绿与奶白色配色，专注时用「极简小沙漏 + 悬停约剩分钟」替代焦虑跳秒；内置会议/投屏免打扰，且固定计划、英文词库、节日与纪念均可在设置页按需显隐。
 
 ---
 
@@ -41,27 +58,29 @@
 
 ### 1. 桌角陪伴与双形态形象
 - **两套形象随时切换**：「敲键盘小羊」与「像素羊宝宝」共用同一套待办与统计数据。
-- **独立桌宠 / 待办胶囊**：平时缩在屏幕一角，点击展开面板、按住任意拖动、右键快速进设置。
+- **独立桌宠 / 待办胶囊**：平时缩在屏幕一角，点击展开面板、按住任意拖动、右键快速进设置；支持原生零依赖开机自启。
 - **打字联动**：窗口内输入自动跟着左右敲键盘；在 macOS 授予「输入监控」权限后，在任意应用打字都会联动（默认关闭，按需开启）。
 
-### 2. AI Agent 任务完成冒泡提醒
-- **一键接入**：设置页支持一键接入 **Codex**、**Gemini (Antigravity)**，并自动监听运行中的 **Herdr** 终端 Agent 状态。
-- **通用命令行触发**：内置 `lamby-notify` 辅助脚本，任意脚本、CI 或其他 AI 工具（如 Claude Code）均可一行命令弹出小羊气泡：
+### 2. AI Agent 任务完成与审批冒泡提醒
+- **四大生态一键接入**：设置页支持一键无损接入 **Claude Code**（`Stop` 完成 + `Notification` 等待确认）、**Codex**、**Gemini (Antigravity)**，并自动监听运行中的 **Herdr** 终端 Agent 状态。
+- **绿/黄双态对称与紧急穿透**：任务完成以柔和鼠尾草绿气泡提示，等待审批以暖黄气泡优先穿透喝水提醒；多条通知支持 `‹ 1/N ›` 翻页与「全部已读」，面板头部 `🫧` 保留最近 30 条 AI 动态历史。
+- **通用命令行触发**：内置 `lamby-notify` 辅助脚本，任意脚本、CI 或其他 AI 工具均可一行命令弹出小羊气泡：
   ```bash
   lamby-notify --source cli --title "构建已完成" --body "所有测试通过"
   ```
 - **直达分屏**：Herdr 触发的完成/等待确认气泡，点击「去看看」直接切回对应终端窗格。
 
-### 3. 专注计时与休息保护
-- **后台精准计时**：计时由 Rust 后端驱动，收起面板不中断；电脑休眠/中断后自动暂停保留进度，跨天专注按本地日历日期拆分统计。
+### 3. 专注计时、休息保护与会议免打扰
+- **无任务一键快速专注 & 后台精准计时**：支持待办与托盘一键「⚡ 快速专注」；计时由 Rust 后端驱动，收起面板不中断，休眠自动暂停保留进度，跨天按本地日历日期拆分统计。
 - **任务级专注配置**：可为单个任务设置独立专注时长、休息时长及结束动作。
-- **防久坐强提醒**：专注结束支持「仅提醒 / 全屏柔光休息遮罩（支持长按 3 秒紧急退出）/ 强制系统锁屏」，触发前提供 10 秒倒数与「延后 5 分钟」。
-- **喝水提醒**：自定义间隔、生效时段、仅工作日、专注期间自动顺延。
+- **防久坐强提醒**：专注结束支持「仅提醒 / 全屏柔光休息遮罩（支持长按 3 秒紧急退出）/ 强制系统锁屏」，触发前提供 10 秒卡内倒数与「延后 5 分钟」；可选离线 WebAudio 轻柔提示音。
+- **会议 / 投屏免打扰 & 喝水提醒**：支持一键静音 1 小时（到期自动复位）或持续免打扰，期间暂停喝水弹窗、提示音与系统横幅；喝水提醒支持自定义间隔、生效时段、仅工作日与专注期间自动顺延。
 
-### 4. 轻量日常节奏管理
-- **待办与阴历/阳历纪念日**：今天 / 本周 / 节日与纪念 / 待安排 / 已完成视图，支持阳历与阴历（农历）年度纪念日及提前提醒。
-- **固定计划（Routines）**：按星期重复的习惯模板与单日打卡/跳过记录，暂停计划不丢失历史。
-- **英文词库与间隔复习**：支持单词/短语收录、批量导入、翻卡自评与系统离线语音朗读（macOS `say` / Windows `System.Speech`）。
+### 4. 可按需开启的轻量日常模块
+- **自用模块按需显隐**：可在 `⚙ 设置 → 模块与数据` 随时开关「固定计划」「英文词库」「节日与纪念」，关闭仅隐藏入口保持首屏极简，本地 SQLite 数据完整保留。
+- **待办与阴历/阳历纪念日**：今天 / 本周 / 节日与纪念 / 待安排 / 已完成视图，支持阳历与阴历（农历）年度纪念日及提前提醒，今日回顾支持一键复制打卡小结。
+- **固定计划（Routines）**：按星期重复的习惯模板，卡片支持左侧圆圈一步打卡，单日可跳过或调时，暂停计划不丢失历史。
+- **英文词库与间隔复习**：支持单词/短语收录、批量导入、翻卡快捷键复习（`Space` 揭晓 / `1-3` 自评 / `R` 朗读）与系统离线语音朗读（macOS `say` / Windows `System.Speech`）。
 - **JSON 备份与幂等合并**：支持导出备份与跨设备增量合并，数据库升级前自动做在线快照备份。
 
 ---

@@ -10,6 +10,8 @@ const state = vi.hoisted(() => ({
   listeners: new Map<string, (value: unknown) => void>(),
   focusAlert: vi.fn().mockResolvedValue([]),
   dismissAlert: vi.fn().mockResolvedValue([]),
+  dismissAllAlerts: vi.fn().mockResolvedValue([]),
+  clearHistory: vi.fn().mockResolvedValue([]),
   dispatched: vi.fn(),
 }));
 vi.mock('../src/lib/api', () => ({
@@ -21,7 +23,18 @@ vi.mock('../src/lib/api', () => ({
     return () => { if (state.listeners.get(name) === handler) state.listeners.delete(name); };
   },
   layout: async () => {}, keyboardPermission: async () => false, backup: async () => null,
+  getAutostart: async () => false, setAutostart: async (v: boolean) => v,
+  getIntegrations: async () => ({
+    config: { enabled: true, herdrWatch: true, customHerdrBin: '', customCodexConfig: '', customGeminiHooks: '', customClaudeSettings: '' },
+    notifyScript: 'lamby-notify', herdrBin: null, herdrRunning: false,
+    codexConfigPath: '~/.codex/config.toml', codexDetected: false, codexConnected: false,
+    geminiHooksPath: '~/.gemini/config/hooks.json', geminiDetected: false, geminiConnected: false,
+    claudeSettingsPath: '~/.claude/settings.json', claudeDetected: false, claudeConnected: false,
+  }),
   getExternalAlerts: async () => [],
+  getExternalAlertHistory: async () => [],
+  clearExternalAlertHistory: async () => { state.clearHistory(); return []; },
+  dismissAllExternalAlerts: async () => { state.dismissAllAlerts(); return []; },
   dismissExternalAlert: async (id: string) => { state.dismissAlert(id); return []; },
   focusExternalAlert: async (id: string, tid: string) => { state.focusAlert(id, tid); return []; },
 }));
@@ -140,4 +153,44 @@ it('专注卡展示完成状态时，卡内融合倒计时且不重复渲染上�
   expect(container.querySelector('.focus-end-bubble')).toBeNull();
   expect(container.querySelector('.fc-countdown-box')).toBeTruthy();
   expect(screen.getByText('专注完成啦 · 准备休息')).toBeTruthy();
+});
+// 2026-12-03：紧急 blocked 审批气泡优先穿透喝水提醒；多条提醒支持翻页与全部已读，且可在面板查看历史记录。
+it('AI 紧急 blocked 气泡穿透喝水提醒，多条提醒支持翻页与全部已读', async () => {
+  state.snapshot!.hydration.pending = true;
+  state.dismissAllAlerts.mockClear();
+  await mount();
+  expect(screen.getByText('喝口水吧')).toBeTruthy();
+  const t = new Date(2026, 11, 3, 10, 0, 0).toISOString();
+  act(() => state.listeners.get('external-alerts')?.([
+    { id: 'c1', source: 'claude', status: 'blocked', title: 'Claude 等待你的确认', body: '允许执行测试命令？', context: 'Lamby', terminalId: null, createdAt: t },
+    { id: 'c2', source: 'codex', status: 'done', title: 'Codex 任务已完成', body: '已生成变更', context: 'Lamby', terminalId: null, createdAt: t },
+  ]));
+  expect(screen.getByText('等待你的确认')).toBeTruthy();
+  expect(screen.getByText('1/2')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: '全部已读' }));
+  expect(state.dismissAllAlerts).toHaveBeenCalled();
+
+  // 关闭喝水后，验证多条提醒上下翻页
+  state.snapshot!.hydration.pending = false;
+  await act(async () => { state.listeners.get('snapshot')?.({ ...state.snapshot! }); });
+  act(() => state.listeners.get('external-alerts')?.([
+    { id: 'd1', source: 'codex', status: 'done', title: 'Codex 任务一', body: '正文一', context: 'Lamby', terminalId: null, createdAt: t },
+    { id: 'd2', source: 'gemini', status: 'done', title: 'Gemini 任务二', body: '正文二', context: 'Lamby', terminalId: null, createdAt: t },
+  ]));
+  expect(screen.getByText('任务一')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: '下一条提醒' }));
+  expect(screen.getByText('任务二')).toBeTruthy();
+  expect(screen.getByText('2/2')).toBeTruthy();
+});
+it('会议免打扰模式隐藏喝水气泡，且头部按钮可一键切换', async () => {
+  state.dispatched.mockClear();
+  state.snapshot!.hydration.pending = true;
+  state.snapshot!.dndActive = true;
+  state.snapshot!.settings.dndMode = '1h';
+  await mount();
+  expect(screen.queryByText('喝口水吧')).toBeNull();
+  expect(screen.getByLabelText('免打扰中')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: '小羊：展开或收起待办' }));
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: '关闭免打扰' })); });
+  expect(state.dispatched).toHaveBeenCalledWith({ op: 'set_dnd', mode: 'off' });
 });
