@@ -396,4 +396,35 @@ describe('专注状态', () => {
       vi.useRealTimers();
     }
   });
+  // 2026-12-07：设置页支持配置 v0.4 无感体验（自动会议免打扰、离开工位顺延、贴边半隐、全局快捷键与零体积白噪音）。
+  it('设置页支持配置无感体验开关与专注白噪音，并展示自动会议免打扰状态', async () => {
+    const snapshot = previewSnapshot();
+    snapshot.dndActive = true;
+    snapshot.autoDndActive = true;
+    snapshot.autoDndReason = 'mic';
+    const send = vi.fn().mockResolvedValue(true);
+    render(<SettingsPanel snapshot={snapshot} send={send} onSnapshot={vi.fn()} onError={vi.fn()} />);
+
+    // 外观 Tab：贴边半隐与全局快捷键即时保存
+    await userEvent.click(screen.getByLabelText(/靠屏边自动半隐/));
+    expect(send).toHaveBeenCalledWith({
+      op: 'save_settings',
+      settings: expect.objectContaining({ edgePeek: false }),
+    });
+    expect(screen.getByLabelText('快捷键列表')).toBeTruthy();
+
+    // 专注与健康 Tab：显示自动会议免打扰徽章，可切换白噪音与离开顺延
+    await userEvent.click(screen.getByRole('tab', { name: '专注与健康' }));
+    expect(screen.getByText('自动免打扰 · 会议中')).toBeTruthy();
+    await userEvent.click(screen.getByRole('button', { name: '细雨' }));
+    expect(send).toHaveBeenCalledWith({
+      op: 'save_settings',
+      settings: expect.objectContaining({ ambientSound: 'rain' }),
+    });
+    await userEvent.click(screen.getByLabelText(/离开工位时自动暂停专注/));
+    expect(send).toHaveBeenCalledWith({
+      op: 'save_settings',
+      settings: expect.objectContaining({ pauseFocusOnAway: true }),
+    });
+  });
 });

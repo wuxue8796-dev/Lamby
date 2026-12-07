@@ -4,6 +4,7 @@ import type { Snapshot, Skin } from './types';
 export function previewSnapshot(skin: Skin = 'bongo'): Snapshot {
   return {
     routines:{plans:[],days:[]},reminder:null,dndActive:false,
+    autoDndActive:false,autoDndReason:null,awayActive:false,systemSleepy:false,
     vocabulary:{words:[{id:'habit',normalized:'habit',draft:{text:'habit',meaning:'习惯',example:'A small habit can make a difference.',tag:'日常'},stage:0,dueAt:'2026-11-30T09:00:00+08:00',createdAt:'2026-11-30T09:00:00+08:00',archived:false}],due:['habit'],history:[],preferences:{enabled:true,intervalMinutes:120,start:'09:00',end:'21:00',dailyLimit:3,batchSize:5},reviewedToday:0,learned:0},
     today: '2026-11-30',
     settings: {
@@ -13,6 +14,8 @@ export function previewSnapshot(skin: Skin = 'bongo'): Snapshot {
       keyboardReaction: false, notificationsEnabled: false, focusEndAction: 'none',
       showRoutines: true, showVocabulary: true, showAnniversaries: true, soundEnabled: false, onboardingDone: true,
       dndMode: 'off', dndUntil: null, language: 'zh',
+      autoMeetingDnd: true, idleResetEnabled: true, idleResetMinutes: 5, pauseFocusOnAway: false,
+      edgePeek: true, globalShortcuts: true, ambientSound: 'off', ambientVolume: 35, ambientOnlyDuringFocus: true,
     },
     tasks: [
       { id: 'preview-1', title: '整理今天要做的事', plannedDate: '2026-11-30', important: true, note: '', repeatRule: 'none', ruleId: null, completedAt: null, completedDate: null, archived: false, createdAt: '2026-11-30T09:00:00+08:00', focusSeconds: 1500 },

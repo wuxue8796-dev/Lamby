@@ -406,6 +406,8 @@ fn dispatch(
         if store.settings.keyboard_reaction {
             crate::keyboard::start_if_allowed(&app);
         }
+        // 2026-12-07：同步全局快捷键启用状态。
+        crate::hotkeys::set_enabled(store.settings.global_shortcuts);
         let trigger = store.take_focus_end_trigger();
         let lang_changed = store.settings.language != prev_lang;
         let snapshot = store.snapshot(Local::now())?;
@@ -771,6 +773,39 @@ fn send_test_external_alert(app: tauri::AppHandle) -> Result<Vec<ExternalAlert>,
     };
     push_and_notify(&app, alert, true)
 }
+// 2026-12-07：计算主窗口当前是否贴靠屏幕左/右边缘（用于边缘半隐 Peek 交互，唯一后端位置判断入口）。
+fn detect_dock_edge(window: &tauri::WebviewWindow) -> Option<&'static str> {
+    let pos = window.outer_position().ok()?;
+    let size = window.inner_size().ok()?;
+    let monitor = window
+        .current_monitor()
+        .ok()?
+        .or_else(|| window.primary_monitor().ok()?)?;
+    let area = monitor.work_area();
+    let scale = monitor.scale_factor().max(1.0);
+    let threshold = (28.0 * scale).round() as i32;
+    let dist_left = pos.x - area.position.x;
+    let dist_right = (area.position.x + area.size.width as i32) - (pos.x + size.width as i32);
+    if dist_right <= threshold && dist_right <= dist_left {
+        Some("right")
+    } else if dist_left <= threshold {
+        Some("left")
+    } else {
+        None
+    }
+}
+
+fn emit_dock_edge(app: &tauri::AppHandle, window: &tauri::WebviewWindow) {
+    let edge = detect_dock_edge(window);
+    let _ = app.emit("dock-edge", edge);
+}
+
+#[tauri::command]
+fn get_dock_edge(app: tauri::AppHandle) -> Option<String> {
+    app.get_webview_window("main")
+        .and_then(|w| detect_dock_edge(&w).map(str::to_string))
+}
+
 fn fit_window(window: &tauri::WebviewWindow, width: f64, height: f64) -> Result<(), String> {
     let old = window.outer_position().map_err(error)?;
     let old_size = window.inner_size().map_err(error)?;
@@ -782,14 +817,15 @@ fn fit_window(window: &tauri::WebviewWindow, width: f64, height: f64) -> Result<
     let area = monitor.work_area();
     let scale = monitor.scale_factor();
     let w = ((width * scale).round() as u32)
-        .min(area.size.width.saturating_sub(12))
+        .min(area.size.width.saturating_sub(4))
         .max(1);
     let h = ((height * scale).round() as u32)
         .min(area.size.height.saturating_sub(12))
         .max(1);
+    let edge_pad = (2.0 * scale).round() as i32;
     let x = (old.x + old_size.width as i32 - w as i32).clamp(
-        area.position.x + 6,
-        area.position.x + (area.size.width - w) as i32 - 6,
+        area.position.x + edge_pad,
+        area.position.x + (area.size.width - w) as i32 - edge_pad,
     );
     let y = old.y.clamp(
         area.position.y + 6,
@@ -816,6 +852,7 @@ fn set_layout(app: tauri::AppHandle, width: f64, height: f64) -> Result<(), Stri
     }
     let w = app.get_webview_window("main").ok_or("窗口不可用")?;
     fit_window(&w, width, height)?;
+    emit_dock_edge(&app, &w);
     // 2026-12-01：全屏休息遮罩激活期间不把主窗口重新浮起，待休息结束或退出后恢复显示。
     if !OVERLAY_ACTIVE.load(Ordering::SeqCst) {
         w.show().map_err(error)?;
@@ -911,6 +948,72 @@ fn tray_action(app: &tauri::AppHandle, name: &str) {
         _ => {}
     }
 }
+// 2026-12-07：全局快捷键统一处理入口（⌥⇧L 显隐展开面板 / ⌥⇧F 快速专注与暂停恢复 / ⌥⇧D 切换免打扰）。
+fn handle_hotkey(app: &tauri::AppHandle, action: crate::hotkeys::HotkeyAction) {
+    match action {
+        crate::hotkeys::HotkeyAction::TogglePanel => {
+            if OVERLAY_ACTIVE.load(Ordering::SeqCst) {
+                return;
+            }
+            if let Some(w) = app.get_webview_window("main") {
+                if !w.is_visible().unwrap_or(false) {
+                    show(app);
+                    let _ = app.emit("hotkey-action", "open-panel");
+                } else {
+                    let _ = w.set_focus();
+                    let _ = app.emit("hotkey-action", "toggle-panel");
+                }
+            }
+        }
+        crate::hotkeys::HotkeyAction::ToggleQuickFocus => {
+            let state = app.state::<Backend>();
+            let now = Local::now();
+            let mut s = match state.0.lock() {
+                Ok(s) => s,
+                Err(_) => return,
+            };
+            let op = match s.focus.as_ref().map(|f| f.phase.as_str()) {
+                Some("running") => Action::PauseFocus,
+                Some("paused") => Action::ResumeFocus,
+                _ => {
+                    show(app);
+                    Action::StartQuickFocus {
+                        minutes: None,
+                        title: None,
+                    }
+                }
+            };
+            if let Ok(v) = s.dispatch(op, now).and_then(|_| s.snapshot(now)) {
+                let _ = app.emit("snapshot", &v);
+                let _ = app.emit("hotkey-action", "focus-toggled");
+            }
+        }
+        crate::hotkeys::HotkeyAction::ToggleDnd => {
+            let state = app.state::<Backend>();
+            let now = Local::now();
+            let mut s = match state.0.lock() {
+                Ok(s) => s,
+                Err(_) => return,
+            };
+            let next_mode = if s.is_manual_dnd_active(now) {
+                "off"
+            } else {
+                "1h"
+            };
+            if let Ok(v) = s
+                .dispatch(
+                    Action::SetDnd {
+                        mode: next_mode.into(),
+                    },
+                    now,
+                )
+                .and_then(|_| s.snapshot(now))
+            {
+                let _ = app.emit("snapshot", &v);
+            }
+        }
+    }
+}
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _, _| show(app)))
@@ -921,6 +1024,7 @@ pub fn run() {
             get_snapshot,
             dispatch,
             set_layout,
+            get_dock_edge,
             keyboard_permission,
             export_backup,
             import_backup,
@@ -951,7 +1055,9 @@ pub fn run() {
                 .map_err(std::io::Error::other)?;
             let top = store.settings.always_on_top;
             let initial_lang = store.settings.language.clone();
+            let initial_hotkeys = store.settings.global_shortcuts;
             crate::keyboard::set_enabled(store.settings.keyboard_reaction);
+            crate::hotkeys::set_enabled(initial_hotkeys);
             app.manage(Backend(Mutex::new(store)));
             app.manage(ExternalAlerts(Mutex::new(VecDeque::new())));
             app.manage(ExternalAlertHistory(Mutex::new(VecDeque::new())));
@@ -1006,6 +1112,9 @@ pub fn run() {
                 .build(app)?;
             let handle = app.handle().clone();
             crate::keyboard::start_if_allowed(&handle);
+            // 2026-12-07：启动零权限原生全局快捷键监听。
+            let hk_handle = app.handle().clone();
+            crate::hotkeys::start(&handle, move |act| handle_hotkey(&hk_handle, act));
             // 2026-12-01：接收外部通知后按短窗口去重并推送到气泡与系统通知。
             // 2026-12-03：支持 --status working 仅点亮小羊绿呼吸指示点而不打扰弹窗，收到 done/blocked 自动清除对应 working 态。
             fn dispatch_incoming_alert(sock_handle: &tauri::AppHandle, alert: ExternalAlert) {
@@ -1259,9 +1368,20 @@ pub fn run() {
                 loop {
                     std::thread::sleep(Duration::from_secs(1));
                     ticks += 1;
+                    // 2026-12-07：每 2 秒执行一次零权限系统传感采样（空闲秒数、锁屏、防息屏与麦克风/演示态）。
+                    let probe = if ticks % 2 == 0 {
+                        Some(crate::presence::sample_system_probe())
+                    } else {
+                        None
+                    };
                     let state = handle.state::<Backend>();
                     let result = state.0.lock().map_err(error).and_then(|mut s| {
                         let now = Local::now();
+                        let presence_events = if let Some(ref p) = probe {
+                            s.apply_presence(p, now)?
+                        } else {
+                            crate::presence::PresenceEvents::default()
+                        };
                         let events = s.tick(now)?;
                         let v = s.snapshot(now)?;
                         let reminder_id = v
@@ -1308,6 +1428,9 @@ pub fn run() {
                             || events.open_break_overlay
                             || events.lock_screen
                             || events.break_finished
+                            || presence_events.state_changed
+                            || presence_events.returned_from_away_secs.is_some()
+                            || presence_events.should_pause_focus
                             || reminder_changed
                             || ticks % 15 == 0
                         {
@@ -1361,6 +1484,9 @@ pub fn run() {
             }
             WindowEvent::Moved(position) => {
                 if window.label() == "main" {
+                    if let Some(w) = window.app_handle().get_webview_window("main") {
+                        emit_dock_edge(window.app_handle(), &w);
+                    }
                     if let (Ok(path), Ok(size)) =
                         (app_path(window.app_handle()), window.inner_size())
                     {

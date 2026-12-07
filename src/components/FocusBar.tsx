@@ -1,9 +1,12 @@
+// 2026-12-07：专注条新增零体积 WebAudio 白噪音一键快捷开关按钮。
+// 2026-12-04：专注条内小羊同步支持任务完成举蹄与撒花动效。
 // 2026-12-03：专注计时条接入中英文双语，保持极简沙漏与悬停约剩分钟数交互。
 // 2026-12-01：按原型方案一落地「极简小沙漏 + 悬停显分钟」与「专注结束卡内一体化融合」，去跳秒分心并消除双浮窗叠放。
 import { useId } from 'react';
-import type { Focus, FocusEndAction, FocusEndPrompt, Language, Send, Skin } from '../lib/types';
+import type { AmbientSound, Focus, FocusEndAction, FocusEndPrompt, Language, Send, Skin } from '../lib/types';
 import { tr } from '../lib/i18n';
-import { Pet } from './Pet';
+import { Pet, PetConfetti } from './Pet';
+import { WaveIcon, WaveOffIcon } from './Icons';
 import type { TypingState } from '../lib/useTypingReaction';
 
 function HourglassIcon({ progress, running }: { progress: number; running: boolean }) {
@@ -34,13 +37,18 @@ function HourglassIcon({ progress, running }: { progress: number; running: boole
   );
 }
 
-export function FocusBar({ focus: f, focusEndPrompt = null, skin, lang = 'zh', defaultFocusEndAction = 'none', typingState = 'idle', send, busy, onOpen, onDragStart, onDragMove }: {
+export function FocusBar({ focus: f, focusEndPrompt = null, skin, lang = 'zh', defaultFocusEndAction = 'none', typingState = 'idle', celebrating = false, celebrateKey = 0, ambientSound = 'off', dndActive = false, onToggleAmbient, send, busy, onOpen, onDragStart, onDragMove }: {
   focus: Focus;
   focusEndPrompt?: FocusEndPrompt | null;
   skin: Skin;
   lang?: Language;
   defaultFocusEndAction?: FocusEndAction;
   typingState?: TypingState;
+  celebrating?: boolean;
+  celebrateKey?: number;
+  ambientSound?: AmbientSound;
+  dndActive?: boolean;
+  onToggleAmbient?: () => void;
   send: Send;
   busy: boolean;
   onOpen: () => void;
@@ -89,7 +97,10 @@ export function FocusBar({ focus: f, focusEndPrompt = null, skin, lang = 'zh', d
     onPointerMove={onDragMove}
   >
     <div className="focus-row">
-      <Pet skin={skin} state={f.kind === 'break' ? 'stretch' : finished ? 'idle' : typingState === 'idle' ? 'lying' : typingState} size={skin === 'pixel' ? 36 : 44} />
+      <span className="focus-pet-slot">
+        <Pet skin={skin} state={celebrating ? 'celebrate' : f.kind === 'break' ? 'stretch' : finished ? 'idle' : typingState === 'idle' ? 'lying' : typingState} size={skin === 'pixel' ? 36 : 44} />
+        {celebrating && <PetConfetti burstKey={celebrateKey} compact />}
+      </span>
       <div className="focus-info">
         <button className="focus-task-name text-button" title={f.title} onClick={onOpen}>{f.title}</button>
         <div className="focus-hint">{hintText}</div>
@@ -101,6 +112,22 @@ export function FocusBar({ focus: f, focusEndPrompt = null, skin, lang = 'zh', d
         <output className="ft-hover-min" aria-label={tr(lang, '剩余时间', 'Remaining time')}>{ambientLabel}</output>
       </div>
       <div className="focus-controls">
+        {!finished && f.kind === 'focus' && onToggleAmbient && (
+          <button
+            type="button"
+            className={`icon-btn ${ambientSound !== 'off' && !dndActive ? 'active' : ''}`}
+            disabled={busy}
+            aria-label={ambientSound !== 'off' ? tr(lang, '关闭专注白噪音', 'Mute focus ambient sound') : tr(lang, '开启专注白噪音', 'Enable focus ambient sound')}
+            title={ambientSound !== 'off'
+              ? (dndActive
+                ? tr(lang, '免打扰中已静音白噪音', 'Ambient sound muted by DND')
+                : tr(lang, '白噪音播放中 · 点击关闭', 'Ambient sound on · Click to mute'))
+              : tr(lang, '开启专注白噪音（细雨）', 'Turn on ambient rain sound')}
+            onClick={onToggleAmbient}
+          >
+            {ambientSound !== 'off' && !dndActive ? <WaveIcon size={13} /> : <WaveOffIcon size={13} />}
+          </button>
+        )}
         {!finished && <button className="icon-btn" disabled={busy} aria-label={f.phase === 'paused' ? tr(lang, '继续专注', 'Resume focus') : tr(lang, '暂停专注', 'Pause focus')} onClick={() => void send({ op: f.phase === 'paused' ? 'resume_focus' : 'pause_focus' })}>{f.phase === 'paused' ? '▶' : '❚❚'}</button>}
         <button className="icon-btn" disabled={busy} aria-label={tr(lang, '结束计时', 'Stop timer')} onClick={() => void send({ op: 'stop_focus' })}>■</button>
       </div>

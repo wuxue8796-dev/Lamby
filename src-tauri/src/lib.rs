@@ -10,7 +10,10 @@ pub use desktop::run;
 // 2026-11-30：独立领域模块共享同一个 SQLite 连接。
 pub mod autostart;
 mod features;
+#[cfg(feature = "desktop")]
+pub mod hotkeys;
 pub mod integrations;
 pub mod lunar;
+pub mod presence;
 pub mod routines;
 pub mod vocabulary;

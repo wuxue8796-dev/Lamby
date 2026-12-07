@@ -1,10 +1,11 @@
+// 2026-12-07：接入 v0.4 无感体验——自动会议免打扰提示、系统级空闲打瞌睡、贴边半隐 Peek、全局快捷键事件与零体积 WebAudio 白噪音。
 // 2026-12-03：仅保留「待办」单模块时自动平铺 Tab（取消通栏下拉）；顶栏替换为极简细线 SVG（静音铃铛替代月亮）；全应用接入中英文双语。
 // 2026-11-30：原型视觉迁移；面板状态与业务计时分离，两种形象共享后端。
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import * as api from './lib/api';
-import type { Action, AgentActivity, ExternalAlert, Language, Snapshot, View } from './lib/types';
-import { Pet, PetAgentMood, type PetState } from './components/Pet';
+import type { Action, AgentActivity, AmbientSound, DockEdge, ExternalAlert, Language, Snapshot, View } from './lib/types';
+import { Pet, PetAgentMood, PetConfetti, type PetState } from './components/Pet';
 import { RoutinePanel } from './components/RoutinePanel';
 import { VocabularyPanel } from './components/VocabularyPanel';
 import { TaskPanel } from './components/TaskPanel';
@@ -15,7 +16,7 @@ import { AlertHistoryPanel } from './components/AlertHistoryPanel';
 import { useTypingReaction } from './lib/useTypingReaction';
 import { clock } from './lib/format';
 import { getSourceLabel, getViewLabel, tr } from './lib/i18n';
-import { playChime } from './lib/sound';
+import { playChime, stopAmbientSound, syncAmbientSound } from './lib/sound';
 
 function alertHeading(alert: ExternalAlert, lang: Language): string {
   const label = getSourceLabel(lang, alert.source);
@@ -119,8 +120,13 @@ export default function App() {
   const [alertHistory, setAlertHistory] = useState<ExternalAlert[]>([]);
   const [agentActivity, setAgentActivity] = useState<AgentActivity>({ workingCount: 0, workingApps: [] });
   const [celebrating, setCelebrating] = useState(false);
+  const [celebrateKey, setCelebrateKey] = useState(0);
   const [idleSleepy, setIdleSleepy] = useState(false);
   const [activityTick, setActivityTick] = useState(0);
+  const [dockEdge, setDockEdge] = useState<DockEdge>(null);
+  const [petHovered, setPetHovered] = useState(false);
+  const lastAmbientKind = useRef<Exclude<AmbientSound, 'off'>>('rain');
+  const peekLeaveTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const shell = useRef<HTMLDivElement>(null);
   const actionLock = useRef(false);
   const seenAlerts = useRef(new Set<string>());
@@ -132,7 +138,15 @@ export default function App() {
   const typingState = useTypingReaction(snapshot?.settings.keyboardReaction ?? false, reportError);
   const wakeUp = useCallback(() => { setIdleSleepy(false); setActivityTick(t => t + 1); }, []);
   const animate = useCallback((state: PetState, ms = 400) => { clearTimeout(animationTimeout.current); setAnimation(state); animationTimeout.current = setTimeout(() => setAnimation('idle'), ms); }, []);
-  const celebrate = useCallback((ms = 1150) => { clearTimeout(animationTimeout.current); setAnimation('idle'); clearTimeout(celebrateTimeout.current); setCelebrating(true); celebrateTimeout.current = setTimeout(() => setCelebrating(false), ms); }, []);
+  // 2026-12-04：统一任务完成庆祝入口，递增 celebrateKey 保证连续完成也能重新绽放撒花并保留充足视觉停留时长（2s，转眼也能看清）。
+  const celebrate = useCallback((ms = 2000) => {
+    clearTimeout(animationTimeout.current);
+    setAnimation('idle');
+    clearTimeout(celebrateTimeout.current);
+    setCelebrating(true);
+    setCelebrateKey(k => k + 1);
+    celebrateTimeout.current = setTimeout(() => setCelebrating(false), ms);
+  }, []);
 
   // 2026-12-03：连续 3 分钟无按键/交互且无专注与活跃 Agent 时，小羊自动进入敲键盘打瞌睡状态，任意交互立即唤醒。
   useEffect(() => {
@@ -154,11 +168,29 @@ export default function App() {
     }
     prevFocusPhase.current = nextPhase;
     if (snapshot) {
+      if (snapshot.settings.ambientSound !== 'off') {
+        lastAmbientKind.current = snapshot.settings.ambientSound;
+      }
       if (section === 'routines' && !snapshot.settings.showRoutines) setSection('tasks');
       if (section === 'words' && !snapshot.settings.showVocabulary) setSection('tasks');
       if (taskView === 'upcoming' && !snapshot.settings.showAnniversaries) setTaskView('today');
     }
   }, [snapshot, section, taskView]);
+
+  // 2026-12-07：同步零体积 WebAudio 专注白噪音，免打扰或离开工位期间自动平滑静音。
+  const ambientKind = snapshot?.settings.ambientSound ?? 'off';
+  const ambientVol = snapshot?.settings.ambientVolume ?? 35;
+  const ambientFocusOnly = snapshot?.settings.ambientOnlyDuringFocus ?? true;
+  const ambientDnd = snapshot?.dndActive ?? false;
+  const ambientAway = snapshot?.awayActive ?? false;
+  const ambientFocusRunning = Boolean(snapshot?.focus && snapshot.focus.kind === 'focus' && snapshot.focus.phase === 'running');
+  useEffect(() => {
+    const shouldPlay = !ambientDnd
+      && !ambientAway
+      && ambientKind !== 'off'
+      && (ambientFocusOnly ? ambientFocusRunning : true);
+    syncAmbientSound(ambientKind, ambientVol, shouldPlay);
+  }, [ambientDnd, ambientAway, ambientKind, ambientVol, ambientFocusOnly, ambientFocusRunning]);
 
   const applyAlerts = useCallback((next: ExternalAlert[]) => {
     const fresh = next.filter(a => !seenAlerts.current.has(a.id));
@@ -168,7 +200,7 @@ export default function App() {
     if (fresh.length > 0) {
       wakeUp();
       if (fresh.some(a => a.status === 'done')) {
-        celebrate(1150);
+        celebrate(2000);
       } else {
         animate('hop', 500);
       }
@@ -188,6 +220,18 @@ export default function App() {
       subscribe<ExternalAlert[]>('external-alerts', applyAlerts),
       subscribe<ExternalAlert[]>('external-alert-history', next => { if (!disposed) setAlertHistory(next); }),
       subscribe<AgentActivity>('agent-activity', next => { if (!disposed) setAgentActivity(next); }),
+      subscribe<DockEdge>('dock-edge', edge => { if (!disposed) setDockEdge(edge); }),
+      subscribe<string>('hotkey-action', action => {
+        if (disposed) return;
+        wakeUp();
+        if (action === 'open-panel') {
+          setExpanded(true); setSettingsOpen(false); setHistoryOpen(false);
+        } else if (action === 'toggle-panel') {
+          setExpanded(v => !v); setSettingsOpen(false); setHistoryOpen(false);
+        } else if (action === 'focus-toggled') {
+          setExpanded(false); setSettingsOpen(false); setHistoryOpen(false); setShowFocus(true);
+        }
+      }),
       subscribe('open-settings', () => { setExpanded(true); setHistoryOpen(false); setSettingsTab('appearance'); setSettingsOpen(true); }),
     ]).then(() => {
       if (!disposed) {
@@ -195,10 +239,11 @@ export default function App() {
         void api.getExternalAlerts().then(next => { if (!disposed) applyAlerts(next); }).catch(() => {});
         void api.getExternalAlertHistory?.().then(next => { if (!disposed) setAlertHistory(next); }).catch(() => {});
         void api.getAgentActivity?.().then(next => { if (!disposed) setAgentActivity(next); }).catch(() => {});
+        void api.getDockEdge?.().then(edge => { if (!disposed) setDockEdge(edge); }).catch(() => {});
       }
     }).catch(e => reportError(String(e)));
-    return () => { disposed = true; cleanup.forEach(fn => fn()); clearTimeout(animationTimeout.current); clearTimeout(celebrateTimeout.current); };
-  }, [reload, reportError, applyAlerts]);
+    return () => { disposed = true; cleanup.forEach(fn => fn()); clearTimeout(animationTimeout.current); clearTimeout(celebrateTimeout.current); clearTimeout(peekLeaveTimer.current); stopAmbientSound(); };
+  }, [reload, reportError, applyAlerts, wakeUp]);
 
   const loaded = snapshot !== null;
   useEffect(() => {
@@ -212,15 +257,25 @@ export default function App() {
   useEffect(() => { const escape = (e: KeyboardEvent) => { if (e.key === 'Escape') { setExpanded(false); setSettingsOpen(false); setHistoryOpen(false); } }; window.addEventListener('keydown', escape); return () => window.removeEventListener('keydown', escape); }, []);
   const send = useCallback(async (action: Action): Promise<boolean> => {
     if (actionLock.current) return false; actionLock.current = true; setBusy(true);
+    const prev = latestSnapshot.current;
     try {
-      setSnapshot(await api.dispatch(action)); setError(''); wakeUp();
-      if (action.op === 'toggle_task' || action.op === 'complete_focused_task') animate('celebrate', 750);
+      const next = await api.dispatch(action);
+      setSnapshot(next); setError(''); wakeUp();
+      // 2026-12-04：待办勾选完成、专注完成任务与固定计划打卡完成统一触发举蹄欢呼 + 撒花；撤销完成不触发庆祝。
+      const taskCompleted = action.op === 'toggle_task' && (() => {
+        const wasDone = prev?.tasks.find(t => t.id === action.id)?.completedAt != null;
+        const nowDone = next.tasks.find(t => t.id === action.id)?.completedAt != null;
+        return !wasDone && nowDone;
+      })();
+      const routineCompleted = action.op === 'routine_day' && action.status === 'completed'
+        && prev?.routines.days.find(d => d.ruleId === action.id && d.date === action.date)?.status !== 'completed';
+      if (taskCompleted || action.op === 'complete_focused_task' || routineCompleted) celebrate(2000);
       else if (action.op === 'confirm_drink') animate('hop', 450);
       return true;
     }
     catch (e) { reportError(String(e)); return false; }
     finally { actionLock.current = false; setBusy(false); }
-  }, [animate, reportError, wakeUp]);
+  }, [animate, celebrate, reportError, wakeUp]);
 
   const pointer = useRef<{ x: number; y: number; dragged: boolean } | null>(null);
   function beginDrag(e: React.PointerEvent) { if (e.button === 0) pointer.current = { x: e.screenX, y: e.screenY, dragged: false }; }
@@ -244,6 +299,10 @@ export default function App() {
   const showExternalBubble = Boolean(!s.focusEndPrompt && !showHydrationBubble && currentAlert && (!s.dndActive || currentAlert.status === 'blocked'));
   const showReminderBubble = Boolean(!s.focusEndPrompt && !showHydrationBubble && !showExternalBubble && s.reminder && !s.dndActive);
 
+  // 2026-12-07：桌面端优先采用后端零权限系统空闲状态（避免未授权输入监控时在其他软件敲字误打瞌睡），单测/浏览器回退到本地 3 分钟计时。
+  const effectiveSleepy = !expanded && !s.focus && agentActivity.workingCount === 0 && !alerts.some(a => a.status === 'blocked') && !celebrating && typingState === 'idle'
+    && (api.desktop ? s.systemSleepy : (s.systemSleepy || idleSleepy));
+
   // 2026-12-03：打字敲击最高优先；完成庆祝切换独立举蹄欢呼帧；默认与免打扰均保持清醒待机，仅连续 3 分钟无交互才自然打瞌睡。
   const petState: PetState = typingState !== 'idle'
     ? typingState
@@ -253,7 +312,7 @@ export default function App() {
         ? animation
         : s.hydration.pending && !s.dndActive
           ? 'cup'
-          : idleSleepy
+          : effectiveSleepy
             ? 'sleepy'
             : 'idle';
   const skin = s.settings.skin;
@@ -262,6 +321,27 @@ export default function App() {
   const openSettings = (tab: SettingsTab = 'appearance') => { setExpanded(true); setHistoryOpen(false); setSettingsTab(tab); setSettingsOpen(true); };
   const activeAlertPos = currentAlert ? Math.max(0, alerts.findIndex(a => a.id === currentAlert.id)) : 0;
   const showOnboarding = !s.settings.onboardingDone && !settingsOpen && !historyOpen;
+  // 2026-12-07：贴边半隐判定——仅在收起、贴边、无提醒且未悬停/未打字时轻柔退回屏边探头。
+  const peekingEdge: DockEdge = s.settings.edgePeek
+    && dockEdge
+    && !expanded
+    && !activeFocus
+    && !petHovered
+    && typingState === 'idle'
+    && !celebrating
+    && !showHydrationBubble
+    && !showExternalBubble
+    && !showReminderBubble
+    && !s.focusEndPrompt
+    ? dockEdge
+    : null;
+  const dndAutoReasonText = s.autoDndReason === 'mic'
+    ? tr(lang, '检测到麦克风通话/会议中', 'Microphone / meeting detected')
+    : tr(lang, '检测到全屏演示/投屏中', 'Presentation / full-screen detected');
+  const toggleFocusAmbient = () => {
+    const nextSound: AmbientSound = s.settings.ambientSound === 'off' ? lastAmbientKind.current : 'off';
+    void send({ op: 'save_settings', settings: { ...s.settings, ambientSound: nextSound } });
+  };
 
   return <div className={`app-shell skin-${skin} mode-${compactMode} ${api.preview ? 'browser-preview' : ''}`} ref={shell} onContextMenu={e => { e.preventDefault(); openSettings(); }}>
     {api.preview && <div className="preview-label">{tr(lang, '只读外观预览 · 数据操作请在桌面端使用', 'Read-only preview · Use desktop app to save')}</div>}
@@ -306,11 +386,15 @@ export default function App() {
       <BubbleTrail status={currentAlert.status} />
     </div>}
     {showReminderBubble && s.reminder && <div className="pet-bubble reminder-bubble" role="status"><span>{s.reminder.title}</span><div><button className="btn-sage" disabled={busy} onClick={async () => { const kind = s.reminder?.kind; const nextSection: Section = kind === 'vocabulary' && s.settings.showVocabulary ? 'words' : 'tasks'; if (await send({ op: 'dismiss_reminder', snooze: false })) { setSection(nextSection); if (nextSection === 'tasks') setTaskView(kind === 'task_upcoming' && s.settings.showAnniversaries ? 'upcoming' : 'today'); setExpanded(true); setSettingsOpen(false); setHistoryOpen(false); } }}>{tr(lang, '去看看', 'View')}</button><button className="btn-ghost" disabled={busy} onClick={() => void send({ op: 'dismiss_reminder', snooze: true })}>{tr(lang, '稍后', 'Later')}</button><button className="icon-btn" aria-label={tr(lang, '忽略这次提醒', 'Dismiss reminder')} disabled={busy} onClick={() => void send({ op: 'dismiss_reminder', snooze: false })}>×</button></div><BubbleTrail /></div>}
-    {activeFocus && s.focus ? <FocusBar focus={s.focus} focusEndPrompt={s.focusEndPrompt} skin={skin} lang={lang} defaultFocusEndAction={s.settings.focusEndAction} typingState={typingState} send={send} busy={busy} onOpen={() => { if (!consumeDragged()) setExpanded(true); }} onDragStart={beginDrag} onDragMove={moveDrag} /> : <div className="pet-wrapper">
-      {s.settings.compactMode === 'capsule' && !expanded ? <button className="lamby-collapsed" onPointerDown={beginDrag} onPointerMove={moveDrag} onClick={petClick} aria-label={tr(lang, '展开待办', 'Expand tasks')} title={tr(lang, '点击展开 · 按住拖动 · 右键设置', 'Click to expand · Drag to move · Right-click for settings')}><Pet skin={skin} state={petState} size={skin === 'pixel' ? 28 : 30} /><span className="capsule-label">{s.dndActive ? tr(lang, '免打扰', 'Muted') : tr(lang, '待办', 'Tasks')}</span><span className="badge-count">{s.views.today.length}</span></button> : <button className={`pet-sprite-btn ${skin === 'bongo' ? 'bongo-button' : ''}`} onPointerDown={beginDrag} onPointerMove={moveDrag} onClick={petClick} aria-label={tr(lang, '小羊：展开或收起待办', 'Lamby: toggle panel')} title={tr(lang, '点击展开 · 按住拖动 · 右键设置', 'Click to expand · Drag to move · Right-click for settings')}><Pet skin={skin} state={petState} size={skin === 'pixel' ? 52 : 128} /><PetAgentMood activity={agentActivity} hasBlocked={alerts.some(a => a.status === 'blocked')} celebrating={celebrating} dndActive={s.dndActive} sleepy={petState === 'sleepy'} lang={lang} /></button>}
+    {activeFocus && s.focus ? <FocusBar focus={s.focus} focusEndPrompt={s.focusEndPrompt} skin={skin} lang={lang} defaultFocusEndAction={s.settings.focusEndAction} typingState={typingState} celebrating={celebrating} celebrateKey={celebrateKey} ambientSound={s.settings.ambientSound} dndActive={s.dndActive} onToggleAmbient={toggleFocusAmbient} send={send} busy={busy} onOpen={() => { if (!consumeDragged()) setExpanded(true); }} onDragStart={beginDrag} onDragMove={moveDrag} /> : <div
+      className={`pet-wrapper ${peekingEdge ? `edge-peek peek-${peekingEdge}` : ''}`}
+      onPointerEnter={() => { clearTimeout(peekLeaveTimer.current); setPetHovered(true); }}
+      onPointerLeave={() => { clearTimeout(peekLeaveTimer.current); peekLeaveTimer.current = setTimeout(() => setPetHovered(false), 1100); }}
+    >
+      {s.settings.compactMode === 'capsule' && !expanded ? <button className="lamby-collapsed" onPointerDown={beginDrag} onPointerMove={moveDrag} onClick={petClick} aria-label={tr(lang, '展开待办', 'Expand tasks')} title={tr(lang, '点击展开 · 按住拖动 · 右键设置', 'Click to expand · Drag to move · Right-click for settings')}><span className="capsule-pet-slot"><Pet skin={skin} state={petState} size={skin === 'pixel' ? 28 : 30} />{celebrating && <PetConfetti burstKey={celebrateKey} compact />}</span><span className="capsule-label">{s.dndActive ? tr(lang, '免打扰', 'Muted') : tr(lang, '待办', 'Tasks')}</span><span className="badge-count">{s.views.today.length}</span></button> : <button className={`pet-sprite-btn ${skin === 'bongo' ? 'bongo-button' : ''}`} onPointerDown={beginDrag} onPointerMove={moveDrag} onClick={petClick} aria-label={tr(lang, '小羊：展开或收起待办', 'Lamby: toggle panel')} title={tr(lang, '点击展开 · 按住拖动 · 右键设置', 'Click to expand · Drag to move · Right-click for settings')}><Pet skin={skin} state={petState} size={skin === 'pixel' ? 52 : 128} /><PetAgentMood activity={agentActivity} hasBlocked={alerts.some(a => a.status === 'blocked')} celebrating={celebrating} celebrateKey={celebrateKey} dndActive={s.dndActive} sleepy={petState === 'sleepy'} lang={lang} /></button>}
     </div>}
     {!expanded && !activeFocus && s.focus && <button className="focus-return btn-ghost" onClick={() => setShowFocus(true)}>{tr(lang, '回到计时', 'Show timer')}</button>}
     {activeFocus && <button className="focus-return btn-ghost" onClick={() => setShowFocus(false)}>{tr(lang, '收起计时', 'Hide timer')}</button>}
-    {expanded && <section className="lamby-panel" aria-label={tr(lang, '羊小隅待办面板', 'Lamby panel')}><header className="panel-header" title={tr(lang, '按住拖动窗口', 'Drag to move window')} onPointerDown={e => { if (!(e.target as HTMLElement).closest('button')) beginDrag(e); }} onPointerMove={moveDrag}><div className="brand-group"><span className="brand-title">{lang === 'en' ? 'Lamby' : '羊小隅'}</span><span className="brand-sub">{lang === 'en' ? '羊小隅' : 'Lamby'}</span></div><div className="window-actions"><button type="button" className={`icon-btn ${s.dndActive ? 'active dnd-on' : ''}`} aria-label={s.dndActive ? tr(lang, '关闭免打扰', 'Disable Do Not Disturb') : tr(lang, '开启 1 小时免打扰', 'Mute alerts for 1 hour')} title={s.dndActive ? tr(lang, '免打扰中（已静音）· 点击关闭', 'Muted (DND) · Click to resume') : tr(lang, '会议免打扰（静音提醒 1 小时）', 'Meeting DND (mute alerts 1h)')} disabled={busy} onClick={() => void send({ op: 'set_dnd', mode: s.dndActive ? 'off' : '1h' })}>🌙</button><button type="button" className={`icon-btn ${historyOpen ? 'active' : ''}`} aria-label={historyOpen ? tr(lang, '返回待办', 'Back to tasks') : tr(lang, 'AI 动态记录', 'AI alert history')} title={tr(lang, 'AI 动态与外部提醒记录', 'AI agent & external alert history')} onClick={() => { setSettingsOpen(false); setHistoryOpen(v => !v); }}>🫧{alertHistory.length > 0 && <span className="header-dot" aria-hidden="true" />}</button><button className="mode-switch-pill" title={tr(lang, '切换桌宠 / 胶囊', 'Switch Pet / Capsule')} onClick={async () => { if (await send({ op: 'save_settings', settings: { ...s.settings, compactMode: s.settings.compactMode === 'pet' ? 'capsule' : 'pet' } })) { setExpanded(false); setSettingsOpen(false); setHistoryOpen(false); } }}>{s.settings.compactMode === 'pet' ? tr(lang, '切换胶囊', 'Capsule') : tr(lang, '切换桌宠', 'Pet')}</button><button className={`icon-btn ${settingsOpen ? 'active' : ''}`} aria-label={settingsOpen ? tr(lang, '返回待办', 'Back to tasks') : tr(lang, '打开设置', 'Open settings')} title={settingsOpen ? tr(lang, '返回待办', 'Back to tasks') : tr(lang, '设置与切换小羊', 'Settings & skins')} onClick={() => { setHistoryOpen(false); setSettingsOpen(v => !v); }}>{settingsOpen ? '←' : '⚙'}</button><button className="icon-btn" aria-label={tr(lang, '收起面板', 'Collapse panel')} onClick={() => { setExpanded(false); setSettingsOpen(false); setHistoryOpen(false); }}>×</button></div></header>{showOnboarding ? <OnboardingCard snapshot={s} send={send} onError={reportError} /> : settingsOpen ? <SettingsPanel snapshot={s} send={send} onSnapshot={setSnapshot} onError={reportError} initialTab={settingsTab} /> : historyOpen ? <AlertHistoryPanel history={alertHistory} today={s.today} lang={lang} busy={busy} onBack={() => setHistoryOpen(false)} onFocus={item => { if (item.terminalId) void api.focusExternalAlert(item.id, item.terminalId).then(applyAlerts).catch(e => reportError(String(e))); }} onClear={() => void api.clearExternalAlertHistory?.().then(setAlertHistory).catch(e => reportError(String(e)))} onOpenIntegrations={() => openSettings('ai')} /> : <><TaskNavigation section={section} view={taskView} lang={lang} showRoutines={s.settings.showRoutines} showVocabulary={s.settings.showVocabulary} showAnniversaries={s.settings.showAnniversaries} onSectionChange={setSection} onViewChange={setTaskView} />{section === 'tasks' ? <TaskPanel key={taskView} view={taskView} onViewChange={setTaskView} snapshot={s} send={send} busy={busy} onFocus={() => { setExpanded(false); setShowFocus(true); }} /> : section === 'routines' ? <RoutinePanel snapshot={s} send={send} busy={busy} /> : <VocabularyPanel snapshot={s} send={send} busy={busy} onError={reportError} />}</>}</section>}
+    {expanded && <section className="lamby-panel" aria-label={tr(lang, '羊小隅待办面板', 'Lamby panel')}><header className="panel-header" title={tr(lang, '按住拖动窗口', 'Drag to move window')} onPointerDown={e => { if (!(e.target as HTMLElement).closest('button')) beginDrag(e); }} onPointerMove={moveDrag}><div className="brand-group"><span className="brand-title">{lang === 'en' ? 'Lamby' : '羊小隅'}</span><span className="brand-sub">{lang === 'en' ? '羊小隅' : 'Lamby'}</span></div><div className="window-actions"><button type="button" className={`icon-btn ${s.dndActive ? 'active dnd-on' : ''}`} aria-label={s.dndActive ? tr(lang, '关闭免打扰', 'Disable Do Not Disturb') : tr(lang, '开启 1 小时免打扰', 'Mute alerts for 1 hour')} title={s.autoDndActive && s.settings.dndMode === 'off' ? `${tr(lang, '自动免打扰中：', 'Auto-DND: ')}${dndAutoReasonText}` : s.dndActive ? tr(lang, '免打扰中（已静音）· 点击关闭', 'Muted (DND) · Click to resume') : tr(lang, '会议免打扰（静音提醒 1 小时）', 'Meeting DND (mute alerts 1h)')} disabled={busy} onClick={() => void send({ op: 'set_dnd', mode: s.settings.dndMode !== 'off' ? 'off' : '1h' })}>🌙</button><button type="button" className={`icon-btn ${historyOpen ? 'active' : ''}`} aria-label={historyOpen ? tr(lang, '返回待办', 'Back to tasks') : tr(lang, 'AI 动态记录', 'AI alert history')} title={tr(lang, 'AI 动态与外部提醒记录', 'AI agent & external alert history')} onClick={() => { setSettingsOpen(false); setHistoryOpen(v => !v); }}>🫧{alertHistory.length > 0 && <span className="header-dot" aria-hidden="true" />}</button><button className="mode-switch-pill" title={tr(lang, '切换桌宠 / 胶囊', 'Switch Pet / Capsule')} onClick={async () => { if (await send({ op: 'save_settings', settings: { ...s.settings, compactMode: s.settings.compactMode === 'pet' ? 'capsule' : 'pet' } })) { setExpanded(false); setSettingsOpen(false); setHistoryOpen(false); } }}>{s.settings.compactMode === 'pet' ? tr(lang, '切换胶囊', 'Capsule') : tr(lang, '切换桌宠', 'Pet')}</button><button className={`icon-btn ${settingsOpen ? 'active' : ''}`} aria-label={settingsOpen ? tr(lang, '返回待办', 'Back to tasks') : tr(lang, '打开设置', 'Open settings')} title={settingsOpen ? tr(lang, '返回待办', 'Back to tasks') : tr(lang, '设置与切换小羊', 'Settings & skins')} onClick={() => { setHistoryOpen(false); setSettingsOpen(v => !v); }}>{settingsOpen ? '←' : '⚙'}</button><button className="icon-btn" aria-label={tr(lang, '收起面板', 'Collapse panel')} onClick={() => { setExpanded(false); setSettingsOpen(false); setHistoryOpen(false); }}>×</button></div></header>{showOnboarding ? <OnboardingCard snapshot={s} send={send} onError={reportError} /> : settingsOpen ? <SettingsPanel snapshot={s} send={send} onSnapshot={setSnapshot} onError={reportError} initialTab={settingsTab} /> : historyOpen ? <AlertHistoryPanel history={alertHistory} today={s.today} lang={lang} busy={busy} onBack={() => setHistoryOpen(false)} onFocus={item => { if (item.terminalId) void api.focusExternalAlert(item.id, item.terminalId).then(applyAlerts).catch(e => reportError(String(e))); }} onClear={() => void api.clearExternalAlertHistory?.().then(setAlertHistory).catch(e => reportError(String(e)))} onOpenIntegrations={() => openSettings('ai')} /> : <><TaskNavigation section={section} view={taskView} lang={lang} showRoutines={s.settings.showRoutines} showVocabulary={s.settings.showVocabulary} showAnniversaries={s.settings.showAnniversaries} onSectionChange={setSection} onViewChange={setTaskView} />{section === 'tasks' ? <TaskPanel key={taskView} view={taskView} onViewChange={setTaskView} snapshot={s} send={send} busy={busy} onFocus={() => { setExpanded(false); setShowFocus(true); }} /> : section === 'routines' ? <RoutinePanel snapshot={s} send={send} busy={busy} /> : <VocabularyPanel snapshot={s} send={send} busy={busy} onError={reportError} />}</>}</section>}
   </div>;
 }

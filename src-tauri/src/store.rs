@@ -28,6 +28,18 @@ fn default_language() -> String {
     "zh".into()
 }
 
+fn default_idle_reset_minutes() -> i64 {
+    5
+}
+
+fn default_ambient_sound() -> String {
+    "off".into()
+}
+
+fn default_ambient_volume() -> i64 {
+    35
+}
+
 #[derive(Clone, Serialize, Deserialize, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct Settings {
@@ -65,6 +77,25 @@ pub struct Settings {
     // 2026-12-03：界面语言偏好（zh 简体中文 / en English），旧库与旧备份默认 zh 向前兼容。
     #[serde(default = "default_language")]
     pub language: String,
+    // 2026-12-07：v0.4 无感体验配置（自动会议免打扰、离开工位顺延、贴边半隐、全局快捷键、零体积专注白噪音）。
+    #[serde(default = "default_true")]
+    pub auto_meeting_dnd: bool,
+    #[serde(default = "default_true")]
+    pub idle_reset_enabled: bool,
+    #[serde(default = "default_idle_reset_minutes")]
+    pub idle_reset_minutes: i64,
+    #[serde(default)]
+    pub pause_focus_on_away: bool,
+    #[serde(default = "default_true")]
+    pub edge_peek: bool,
+    #[serde(default = "default_true")]
+    pub global_shortcuts: bool,
+    #[serde(default = "default_ambient_sound")]
+    pub ambient_sound: String,
+    #[serde(default = "default_ambient_volume")]
+    pub ambient_volume: i64,
+    #[serde(default = "default_true")]
+    pub ambient_only_during_focus: bool,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -91,6 +122,15 @@ impl Default for Settings {
             dnd_mode: default_dnd_mode(),
             dnd_until: None,
             language: default_language(),
+            auto_meeting_dnd: true,
+            idle_reset_enabled: true,
+            idle_reset_minutes: default_idle_reset_minutes(),
+            pause_focus_on_away: false,
+            edge_peek: true,
+            global_shortcuts: true,
+            ambient_sound: default_ambient_sound(),
+            ambient_volume: default_ambient_volume(),
+            ambient_only_during_focus: true,
         }
     }
 }
@@ -109,6 +149,15 @@ impl Settings {
         }
         if !["zh", "en"].contains(&self.language.as_str()) {
             return Err("请选择有效的界面语言（zh / en）".into());
+        }
+        if !["off", "rain", "brown", "fireplace"].contains(&self.ambient_sound.as_str()) {
+            return Err("请选择有效的专注白噪音类型".into());
+        }
+        if !(0..=100).contains(&self.ambient_volume) {
+            return Err("白噪音音量需在 0–100 之间".into());
+        }
+        if !(1..=60).contains(&self.idle_reset_minutes) {
+            return Err("离开工位阈值需为 1–60 分钟".into());
         }
         if let Some(until) = &self.dnd_until {
             DateTime::parse_from_rfc3339(until).map_err(|_| "免打扰截止时间无效")?;
@@ -437,6 +486,11 @@ pub struct Snapshot {
     pub reminder: Option<crate::features::Reminder>,
     // 2026-12-03：由后端单一入口统一计算当前是否处于免打扰期，前端不自行解析时间判断。
     pub dnd_active: bool,
+    // 2026-12-07：由后端无感传感单一入口派生的自动会议免打扰、离开工位与系统空闲打瞌睡状态。
+    pub auto_dnd_active: bool,
+    pub auto_dnd_reason: Option<String>,
+    pub away_active: bool,
+    pub system_sleepy: bool,
 }
 #[derive(Deserialize, Debug)]
 #[serde(tag = "op", rename_all = "snake_case", rename_all_fields = "camelCase")]
@@ -585,6 +639,7 @@ pub struct Store {
     pub(crate) hydration: Hydration,
     last_tick: DateTime<Local>,
     last_date: NaiveDate,
+    presence_tracker: crate::presence::PresenceTracker,
 }
 impl Store {
     pub fn open(path: &Path, now: DateTime<Local>) -> Result<Self> {
@@ -659,6 +714,7 @@ impl Store {
             hydration,
             last_tick: now,
             last_date: now.date_naive(),
+            presence_tracker: crate::presence::PresenceTracker::default(),
         };
         if previous_tick.date_naive() != now.date_naive() {
             s.rollover_focus(previous_tick)?;
@@ -874,6 +930,13 @@ impl Store {
             .optional())?
         .unwrap_or_default();
         let dnd_active = self.is_dnd_active(now);
+        let presence_state = self.presence_tracker.state();
+        let auto_dnd_reason = if self.settings.auto_meeting_dnd {
+            presence_state.auto_dnd_reason
+        } else {
+            None
+        };
+        let auto_dnd_active = auto_dnd_reason.is_some();
         Ok(Snapshot {
             today: date,
             tasks,
@@ -891,12 +954,20 @@ impl Store {
             daily_note,
             routines: routine_snapshot,
             vocabulary: crate::vocabulary::snapshot(&self.conn, now)?,
-            reminder: if dnd_active { None } else { self.reminder(now)? },
+            reminder: if dnd_active || presence_state.away_active {
+                None
+            } else {
+                self.reminder(now)?
+            },
             dnd_active,
+            auto_dnd_active,
+            auto_dnd_reason,
+            away_active: presence_state.away_active,
+            system_sleepy: presence_state.system_sleepy,
         })
     }
-    // 2026-12-03：单一免打扰判定入口；供前端快照、提醒抑制与系统通知共用。
-    pub fn is_dnd_active(&self, now: DateTime<Local>) -> bool {
+    // 2026-12-07：判断手动免打扰是否生效（用于区分手动静音与自动会议静音）。
+    pub fn is_manual_dnd_active(&self, now: DateTime<Local>) -> bool {
         match self.settings.dnd_mode.as_str() {
             "indefinite" => true,
             "1h" => self
@@ -907,6 +978,59 @@ impl Store {
                 .is_some_and(|until| now < until.with_timezone(&Local)),
             _ => false,
         }
+    }
+    // 2026-12-07：判断自动会议/演示免打扰是否生效。
+    pub fn is_auto_dnd_active(&self) -> bool {
+        self.settings.auto_meeting_dnd && self.presence_tracker.state().auto_dnd_reason.is_some()
+    }
+    // 2026-12-03：单一免打扰判定入口；供前端快照、提醒抑制与系统通知共用（2026-12-07 合并自动会议免打扰）。
+    pub fn is_dnd_active(&self, now: DateTime<Local>) -> bool {
+        self.is_manual_dnd_active(now) || self.is_auto_dnd_active()
+    }
+    // 2026-12-07：接收系统无感传感采样并推进状态机：处理自动会议静音、离开顺延喝水与可选离开暂停专注。
+    pub fn apply_presence(
+        &mut self,
+        probe: &crate::presence::SystemProbe,
+        now: DateTime<Local>,
+    ) -> Result<crate::presence::PresenceEvents> {
+        let cfg = crate::presence::PresenceConfig {
+            auto_meeting_dnd: self.settings.auto_meeting_dnd,
+            idle_reset_enabled: self.settings.idle_reset_enabled,
+            away_threshold_secs: (self.settings.idle_reset_minutes.max(1) as u64) * 60,
+            sleepy_threshold_secs: 180,
+            pause_focus_on_away: self.settings.pause_focus_on_away,
+        };
+        let events = self.presence_tracker.update(probe, &cfg, now);
+        let state = self.presence_tracker.state();
+        let mut mutated = false;
+
+        if state.auto_dnd_reason.is_some() || state.away_active {
+            if self.hydration.pending {
+                self.hydration.pending = false;
+                mutated = true;
+            }
+        }
+        if events.returned_from_away_secs.is_some() {
+            // 2026-12-07：离开达到阈值后回到工位，视作已自然休息，温柔顺延下一次喝水提醒并清掉过期锁屏倒数。
+            self.hydration.pending = false;
+            self.hydration.next_at =
+                now + Duration::minutes(self.settings.hydration_interval_minutes);
+            self.focus_end_prompt = None;
+            mutated = true;
+        }
+        if events.should_pause_focus {
+            if let Some(f) = self.focus.as_mut() {
+                if f.kind == "focus" && f.phase == "running" {
+                    f.phase = "paused".into();
+                    f.interrupted = true;
+                    mutated = true;
+                }
+            }
+        }
+        if mutated {
+            self.persist()?;
+        }
+        Ok(events)
     }
     pub fn take_focus_end_trigger(&mut self) -> Option<String> {
         self.pending_focus_end_trigger.take()
@@ -981,9 +1105,10 @@ impl Store {
         if events.focus_finished {
             self.record_focus(now)?;
             // 2026-12-01：专注自然结束且任务或全局开启了强制休息/锁屏时，先给 10 秒倒数预告供延后或跳过。
+            // 2026-12-07：若当前处于会议/投屏免打扰期，不触发强制全屏遮罩或锁屏，避免演示中断。
             if let Some((task_title, task_action, task_break)) = finished_focus {
                 let effective_mode = task_action.unwrap_or_else(|| self.settings.focus_end_action.clone());
-                if effective_mode != "none" {
+                if effective_mode != "none" && !self.is_dnd_active(now) {
                     self.focus_end_prompt = Some(FocusEndPrompt {
                         mode: effective_mode,
                         remaining_seconds: 10,
@@ -1022,17 +1147,18 @@ impl Store {
             }
         }
         // 2026-12-03：1 小时免打扰到期后自动复位，避免用户忘记恢复提醒。
-        if self.settings.dnd_mode == "1h" && !self.is_dnd_active(now) {
+        if self.settings.dnd_mode == "1h" && !self.is_manual_dnd_active(now) {
             self.settings.dnd_mode = "off".into();
             self.settings.dnd_until = None;
         }
         let dnd_active = self.is_dnd_active(now);
+        let away_active = self.presence_tracker.state().away_active;
         let deferred = self.settings.defer_during_focus
             && self
                 .focus
                 .as_ref()
                 .is_some_and(|f| f.kind == "focus" && f.phase != "finished");
-        if dnd_active || !self.settings.hydration_enabled || !self.in_water_hours(now) {
+        if dnd_active || away_active || !self.settings.hydration_enabled || !self.in_water_hours(now) {
             self.hydration.pending = false;
             if self.settings.hydration_enabled && self.hydration.next_at <= now {
                 self.hydration.next_at =

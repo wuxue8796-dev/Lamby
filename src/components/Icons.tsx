@@ -49,3 +49,27 @@ export function SettingsIcon({ size = 14 }: IconProps) {
     </svg>
   );
 }
+
+// 2026-12-07：专注白噪音单色细线声波图标（开启 / 静音）。
+export function WaveIcon({ size = 14 }: IconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M3 12h2" />
+      <path d="M8 8v8" />
+      <path d="M12 5v14" />
+      <path d="M16 9v6" />
+      <path d="M20 11v2" />
+    </svg>
+  );
+}
+
+export function WaveOffIcon({ size = 14 }: IconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M8 9v6" />
+      <path d="M12 7v4" />
+      <path d="M16 11v4" />
+      <path d="m3 3 18 18" />
+    </svg>
+  );
+}

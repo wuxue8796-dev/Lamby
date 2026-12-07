@@ -1,6 +1,6 @@
 # Lamby 开发约定
 
-更新日期：2026-12-03。
+更新日期：2026-12-07。
 
 ## 产品与技术
 - 沿用柔和鼠尾草绿与奶白色系、克制布局与现有小羊素材。
@@ -26,6 +26,8 @@
 | 词条归一化、复习间隔与进度 | src-tauri/src/vocabulary.rs |
 | 扩展备份合并与提醒队列 | src-tauri/src/features.rs |
 | 外部任务提醒、路径探测与钩子接入（Herdr/Codex/Gemini/Claude/CLI） | src-tauri/src/integrations.rs |
+| 系统无感传感（零权限离开工位检测、自动会议/演示免打扰状态机） | src-tauri/src/presence.rs |
+| 零权限全局快捷键（macOS Carbon / Windows RegisterHotKey） | src-tauri/src/hotkeys.rs |
 | 开机自启配置（LaunchAgents / Windows 启动项） | src-tauri/src/autostart.rs |
 | 专注时长、快速专注、免打扰、提醒时间、每日统计 | src-tauri/src/store.rs |
 | 应用设置、模块显隐、引导状态与形象偏好 | src-tauri/src/store.rs |
@@ -33,7 +35,7 @@
 | 时间、日期的显示格式（支持中英文） | src/lib/format.ts |
 | 中英文双语国际化文案（zh / en） | src/lib/i18n.ts |
 | 极简单色细线 SVG 图标 | src/components/Icons.tsx |
-| 克制提示音合成（WebAudio，离线零依赖） | src/lib/sound.ts |
+| 克制提示音与零体积程序化专注白噪音合成（WebAudio，离线零依赖） | src/lib/sound.ts |
 | 小羊形象、状态素材与 Agent 三态微动效 | src/components/Pet.tsx |
 | 窗口内与跨应用敲击动画与连击热度 | src/lib/useTypingReaction.ts |
 | 交互式产品原型与 UI/UX 演进记录 | prototype.html |
@@ -43,6 +45,13 @@
 - 中文代码注释标注日期。修改后运行类型检查、前端测试、构建、Rust 测试及桌面验证。
 - 棘手 Bug 记录在 .knowledge/bug_index.md。
 - 系统键盘联动仅传递敲击事件，不采集或存储输入内容；权限未开启时仍能使用全部待办功能。
+
+## 2026-12-07 本轮产品与 UX 升级（v0.4 无感体验）
+- **自动会议 / 投屏免打扰（零录音权限）**：新增 `src-tauri/src/presence.rs` 系统无感传感单一入口，macOS 通过 CoreAudio 只读硬件状态查询麦克风占用与全屏独占演示，Windows 通过 `SHQueryUserNotificationState` 感知演示/全屏态，自动静默喝水弹窗、提示音与专注结束强制遮罩/锁屏，结束后自动恢复。
+- **离开工位无感检测与精准打瞌睡**：通过系统级空闲时间 API（macOS `CGEventSourceSecondsSinceLastEventType` + 锁屏态 / Windows `GetLastInputInfo`，无需输入监控与摄像头权限），并排除看视频/演示防息屏误判；离开超过设定阈值（默认 5 分钟）归来后自动顺延喝水提醒、可选自动暂停专注，同时驱动小羊精准打瞌睡（未开输入监控也不会在其他应用打字时误睡着）。
+- **零权限全局快捷键与桌宠贴边半隐（Peek）**：新增 `src-tauri/src/hotkeys.rs` 原生全局快捷键（`⌥⇧L` / `Alt+Shift+L` 展开收起面板、`⌥⇧F` 快速专注/暂停、`⌥⇧D` 会议免打扰）；窗口贴靠屏幕左右边缘且无提醒时，小羊轻柔半隐在屏边探头，鼠标划过、敲键盘或有气泡提醒时自动丝滑探出。
+- **零体积 WebAudio 专注白噪音**：在 `src/lib/sound.ts` 扩展纯离线程序化白噪音引擎（细雨 / 暖棕噪 / 暖炉，0 KB 音频资源增量），支持 0–100% 音量调节、仅专注时播放、免打扰与离开工位自动平滑静音，并在专注条提供一键声波开关。
+- **产品原型同步**：上述全部交互模块与时间轴同步更新至 `prototype.html` 并纳入架构守卫测试。
 
 ## 2026-12-03 本轮产品与 UX 升级
 - **AI Agent 伴侣深化**：新增 Claude Code（`~/.claude/settings.json`）无损一键接入与断开（`Stop` 完成 + `Notification` 等待确认）、气泡优先级升级（`blocked` 紧急等待确认优先于喝水提醒）、多条外部提醒支持 `‹ 1/N ›` 翻阅与全部已读、新增外部提醒历史抽屉（保留最近 20 条）。

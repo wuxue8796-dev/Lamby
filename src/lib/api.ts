@@ -2,7 +2,7 @@
 // 2026-12-03：新增 Claude Code 接入、提醒历史、全部已读与原生开机自启桌面调用入口。
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import type { Action, AgentActivity, ExternalAlert, IntegrationConfig, IntegrationStatus, IntegrationTool, Snapshot } from './types';
+import type { Action, AgentActivity, DockEdge, ExternalAlert, IntegrationConfig, IntegrationStatus, IntegrationTool, Snapshot } from './types';
 import { previewSnapshot } from './preview';
 export const desktop = isTauri();
 export const preview = !desktop && import.meta.env.DEV && new URLSearchParams(location.search).has('preview');
@@ -21,6 +21,10 @@ export async function onEvent<T>(name: string, handler: (value: T) => void): Pro
 }
 export async function layout(width: number, height: number): Promise<void> {
   if (desktop) await invoke('set_layout', { width, height });
+}
+// 2026-12-07：查询主窗口当前贴靠的屏幕边缘（用于边缘半隐 Peek 交互）。
+export async function getDockEdge(): Promise<DockEdge> {
+  return desktop ? invoke<DockEdge>('get_dock_edge') : null;
 }
 export async function keyboardPermission(request = false): Promise<boolean> {
   return desktop ? invoke<boolean>('keyboard_permission', { request }) : false;

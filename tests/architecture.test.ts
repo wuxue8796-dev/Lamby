@@ -21,4 +21,8 @@ it('产品原型 HTML 记录最新 UI/UX 交互与演进时间轴', () => {
   expect(proto).toContain('.v3-bubble.done');
   expect(proto).toContain('v3JumpToModules');
   expect(proto).toContain('v3-pet-mood-stage');
+  // 2026-12-07：校验 v0.4.0 无感体验原型模块同步写入。
+  expect(proto).toContain('id="v040-ambient-hub"');
+  expect(proto).toContain('2026-12-07');
+  expect(proto).toContain('v4SetAmbient');
 });

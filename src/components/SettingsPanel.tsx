@@ -2,7 +2,7 @@
 // 2026-12-01：设置页接入外部任务提醒（Herdr / Codex / Gemini / CLI）与跨电脑自适应路径配置。
 // 2026-11-30：两套形象平等展示，可随时切换；系统权限仅在用户主动开启时请求。
 import { useEffect, useState } from 'react';
-import type { DndMode, IntegrationConfig, IntegrationStatus, IntegrationTool, Language, Settings, Snapshot, Send } from '../lib/types';
+import type { AmbientSound, DndMode, IntegrationConfig, IntegrationStatus, IntegrationTool, Language, Settings, Snapshot, Send } from '../lib/types';
 import { TimePicker } from './TimePicker';
 import { Pet } from './Pet';
 import {
@@ -18,7 +18,7 @@ import {
 } from '../lib/api';
 import { clock } from '../lib/format';
 import { tr } from '../lib/i18n';
-import { playChime } from '../lib/sound';
+import { playChime, previewAmbientSound } from '../lib/sound';
 
 export type SettingsTab = 'appearance' | 'focus' | 'ai' | 'modules';
 
@@ -107,7 +107,8 @@ export function SettingsPanel({ snapshot: s, send, onSnapshot, onError, initialT
     if (
       Number.isNaN(draft.focusMinutes) ||
       Number.isNaN(draft.breakMinutes) ||
-      Number.isNaN(draft.hydrationIntervalMinutes)
+      Number.isNaN(draft.hydrationIntervalMinutes) ||
+      Number.isNaN(draft.idleResetMinutes)
     ) {
       return;
     }
@@ -270,6 +271,39 @@ export function SettingsPanel({ snapshot: s, send, onSnapshot, onError, initialT
               />
               {tr(lang, '开机自动启动羊小隅', 'Launch Lamby at login')}
             </label>
+            <label className="check-label">
+              <input
+                type="checkbox"
+                checked={draft.edgePeek}
+                onChange={e => patchInstant({ edgePeek: e.target.checked })}
+              />
+              {tr(lang, '靠屏边自动半隐（鼠标划过或有提醒时探出）', 'Auto-peek at screen edge (pops out on hover or alert)')}
+            </label>
+          </div>
+
+          <div className="settings-section">
+            <div className="section-title">{tr(lang, '全局快捷键（零权限）', 'Global Shortcuts')}</div>
+            <label className="check-label">
+              <input
+                type="checkbox"
+                checked={draft.globalShortcuts}
+                onChange={e => patchInstant({ globalShortcuts: e.target.checked })}
+              />
+              {tr(lang, '启用全局快捷键', 'Enable global shortcuts')}
+            </label>
+            <div className="shortcut-grid" aria-label={tr(lang, '快捷键列表', 'Shortcut list')}>
+              {(() => {
+                const isMac = typeof navigator === 'undefined' || /Mac/i.test(navigator.platform || navigator.userAgent || 'Mac');
+                const mod = isMac ? '⌥⇧' : 'Alt+Shift+';
+                return (
+                  <>
+                    <div className="shortcut-item"><span>{tr(lang, '展开 / 收起面板', 'Toggle panel')}</span><kbd>{mod}L</kbd></div>
+                    <div className="shortcut-item"><span>{tr(lang, '快速专注 / 暂停', 'Quick focus / pause')}</span><kbd>{mod}F</kbd></div>
+                    <div className="shortcut-item"><span>{tr(lang, '切换会议免打扰', 'Toggle meeting DND')}</span><kbd>{mod}D</kbd></div>
+                  </>
+                );
+              })()}
+            </div>
           </div>
 
           <div className="settings-section">
@@ -342,7 +376,15 @@ export function SettingsPanel({ snapshot: s, send, onSnapshot, onError, initialT
           <div className="settings-section first">
             <div className="section-title">
               <span>{tr(lang, '会议 / 投屏免打扰', 'Meeting / Screen-Share DND')}</span>
-              {s.dndActive && <span className="status-badge blocked">{tr(lang, '免打扰中', 'Muted')}</span>}
+              {s.dndActive && (
+                <span className="status-badge blocked">
+                  {s.autoDndActive && s.settings.dndMode === 'off'
+                    ? (s.autoDndReason === 'mic'
+                      ? tr(lang, '自动免打扰 · 会议中', 'Auto-DND · Mic')
+                      : tr(lang, '自动免打扰 · 演示中', 'Auto-DND · Presenting'))
+                    : tr(lang, '免打扰中', 'Muted')}
+                </span>
+              )}
             </div>
             <div className="dnd-pills" role="group" aria-label={tr(lang, '免打扰模式', 'DND mode')}>
               {([
@@ -362,12 +404,24 @@ export function SettingsPanel({ snapshot: s, send, onSnapshot, onError, initialT
                 </button>
               ))}
             </div>
+            <label className="check-label">
+              <input
+                type="checkbox"
+                checked={draft.autoMeetingDnd}
+                onChange={e => patchInstant({ autoMeetingDnd: e.target.checked })}
+              />
+              {tr(lang, '开会 / 投屏自动免打扰（零录音权限）', 'Auto-mute during meetings & presentations (no mic permission)')}
+            </label>
             <p className="helper">
-              {s.dndActive
-                ? s.settings.dndMode === '1h' && s.settings.dndUntil
-                  ? tr(lang, `免打扰生效至 ${clock(s.settings.dndUntil)}，期间暂停喝水弹窗、提示音与系统横幅。`, `Muted until ${clock(s.settings.dndUntil)} — hydration popups, chimes, and OS banners are paused.`)
-                  : tr(lang, '持续免打扰中，期间暂停喝水弹窗、提示音与系统横幅。', 'Muted indefinitely — hydration popups, chimes, and OS banners are paused.')
-                : tr(lang, '开会、录屏或演示时开启，一键静默非紧急提醒。', 'Mute non-urgent reminders during meetings or screen sharing.')}
+              {s.autoDndActive && s.settings.dndMode === 'off'
+                ? (s.autoDndReason === 'mic'
+                  ? tr(lang, '已检测到麦克风正在通话或开会，自动暂缓喝水弹窗、提示音与强制遮罩，结束后自动恢复。', 'Microphone activity detected — reminders, chimes, and break overlays are paused automatically.')
+                  : tr(lang, '已检测到全屏演示或投屏状态，自动暂缓提醒与强制遮罩，结束后自动恢复。', 'Presentation mode detected — reminders and break overlays are paused automatically.'))
+                : s.dndActive
+                  ? s.settings.dndMode === '1h' && s.settings.dndUntil
+                    ? tr(lang, `免打扰生效至 ${clock(s.settings.dndUntil)}，期间暂停喝水弹窗、提示音与系统横幅。`, `Muted until ${clock(s.settings.dndUntil)} — hydration popups, chimes, and OS banners are paused.`)
+                    : tr(lang, '持续免打扰中，期间暂停喝水弹窗、提示音与系统横幅。', 'Muted indefinitely — hydration popups, chimes, and OS banners are paused.')
+                  : tr(lang, '开会、录屏或演示时自动静默非紧急提醒，也可随时手动开启 1 小时静音。', 'Automatically mutes reminders during meetings or presentations, or mute manually anytime.')}
             </p>
           </div>
 
@@ -439,6 +493,108 @@ export function SettingsPanel({ snapshot: s, send, onSnapshot, onError, initialT
               </label>
               <button type="button" className="text-button" onClick={() => playChime('done')}>{tr(lang, '试听', 'Test')}</button>
             </div>
+
+            <div className="ambient-block">
+              <div className="ambient-head">
+                <span>{tr(lang, '专注白噪音（零体积离线合成）', 'Focus Ambient Sound (Offline)')}</span>
+                {draft.ambientSound !== 'off' && (
+                  <button
+                    type="button"
+                    className="text-button"
+                    onClick={() => previewAmbientSound(draft.ambientSound, draft.ambientVolume)}
+                  >
+                    {tr(lang, '试听', 'Preview')}
+                  </button>
+                )}
+              </div>
+              <div className="ambient-pills" role="group" aria-label={tr(lang, '专注白噪音类型', 'Ambient sound type')}>
+                {([
+                  ['off', tr(lang, '关闭', 'Off')],
+                  ['rain', tr(lang, '细雨', 'Rain')],
+                  ['brown', tr(lang, '暖棕噪', 'Brown')],
+                  ['fireplace', tr(lang, '暖炉', 'Hearth')],
+                ] as readonly [AmbientSound, string][]).map(([kind, label]) => (
+                  <button
+                    key={kind}
+                    type="button"
+                    className={draft.ambientSound === kind ? 'active' : ''}
+                    aria-pressed={draft.ambientSound === kind}
+                    onClick={() => {
+                      if (kind !== 'off') previewAmbientSound(kind, draft.ambientVolume);
+                      patchInstant({ ambientSound: kind });
+                    }}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+              {draft.ambientSound !== 'off' && (
+                <>
+                  <label className="volume-row">
+                    <span>{tr(lang, `音量（${draft.ambientVolume}%）`, `Volume (${draft.ambientVolume}%)`)}</span>
+                    <input
+                      type="range"
+                      aria-label={tr(lang, '白噪音音量', 'Ambient volume')}
+                      min={5}
+                      max={100}
+                      step={5}
+                      value={draft.ambientVolume}
+                      onChange={e => patchDraft({ ambientVolume: Number(e.target.value) })}
+                      onMouseUp={() => void flushDraft()}
+                      onKeyUp={() => void flushDraft()}
+                      onBlur={() => void flushDraft()}
+                    />
+                  </label>
+                  <label className="check-label">
+                    <input
+                      type="checkbox"
+                      checked={draft.ambientOnlyDuringFocus}
+                      onChange={e => patchInstant({ ambientOnlyDuringFocus: e.target.checked })}
+                    />
+                    {tr(lang, '仅在专注进行时播放（免打扰自动静音）', 'Play only while focusing (auto-mutes in DND)')}
+                  </label>
+                </>
+              )}
+            </div>
+          </div>
+
+          <div className="settings-section">
+            <div className="section-title">{tr(lang, '离开工位无感检测', 'Away Detection')}</div>
+            <label className="check-label">
+              <input
+                type="checkbox"
+                checked={draft.idleResetEnabled}
+                onChange={e => patchInstant({ idleResetEnabled: e.target.checked })}
+              />
+              {tr(lang, '离开电脑归来后自动顺延喝水提醒', 'Auto-defer hydration after stepping away')}
+            </label>
+            <label>
+              {tr(lang, '离开判定（分钟）', 'Away threshold (min)')}
+              <input
+                required
+                type="number"
+                min={1}
+                max={60}
+                value={draft.idleResetMinutes}
+                onChange={e => patchDraft({ idleResetMinutes: e.target.valueAsNumber })}
+                onBlur={() => void flushDraft()}
+              />
+            </label>
+            <label className="check-label">
+              <input
+                type="checkbox"
+                checked={draft.pauseFocusOnAway}
+                onChange={e => patchInstant({ pauseFocusOnAway: e.target.checked })}
+              />
+              {tr(lang, '离开工位时自动暂停专注计时', 'Auto-pause focus timer when away')}
+            </label>
+            <p className="helper">
+              {tr(
+                lang,
+                '仅读取系统空闲秒数与锁屏态（无需输入监控或摄像头权限），看视频或演示时不会误判为离开。',
+                'Uses OS idle time & lock state only (no camera or input monitoring permission); skips detection during videos or presentations.',
+              )}
+            </p>
           </div>
 
           <div className="settings-section">

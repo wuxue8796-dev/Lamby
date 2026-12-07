@@ -1,3 +1,4 @@
+// 2026-12-04：抽取共享撒花粒子层 PetConfetti，支持 burstKey 强制重播，并在桌宠、胶囊与专注条复用。
 // 2026-12-03：新增 celebrate（举蹄欢呼）与 sleepy（敲键盘打瞌睡）两张同画风动作帧，并与 PetAgentMood 共享挂件联动。
 // 2026-11-30：两套原型素材统一入口，所有界面共用同一形象偏好。
 import { getLambySVG } from '../lib/pixel';
@@ -36,11 +37,28 @@ export function Pet({ skin, state = 'idle', size = 104 }: { skin: Skin; state?: 
   return <img className={`pet-art bongo-art ${motionCls}`} src={bongoFrames[frame]} width={size} height={Math.round(size * 110 / 128)} alt="敲键盘小羊" draggable={false} />;
 }
 
+// 2026-12-04：统一撒花粒子层，8 颗柔和彩纸按 burstKey 重播，避免连续完成任务时停在动画末帧。
+export function PetConfetti({ burstKey, compact = false }: { burstKey: number; compact?: boolean }) {
+  return (
+    <span key={burstKey} className={`pet-confetti ${compact ? 'compact' : ''}`} aria-hidden="true">
+      <i className="c1" />
+      <i className="c2" />
+      <i className="c3" />
+      <i className="c4" />
+      <i className="c5" />
+      <i className="c6" />
+      <i className="c7" />
+      <i className="c8" />
+    </span>
+  );
+}
+
 // 2026-12-03：小羊 Agent 专属微状态与瞌睡 zZz 叠加层（月亮 🌙 严格专属免打扰，自然打瞌睡改用右上角飘浮 zZz 避免语义冲突）。
-export function PetAgentMood({ activity, hasBlocked, celebrating, dndActive, sleepy = false, lang = 'zh' }: {
+export function PetAgentMood({ activity, hasBlocked, celebrating, celebrateKey = 0, dndActive, sleepy = false, lang = 'zh' }: {
   activity: AgentActivity;
   hasBlocked: boolean;
   celebrating: boolean;
+  celebrateKey?: number;
   dndActive: boolean;
   sleepy?: boolean;
   lang?: Language;
@@ -52,16 +70,7 @@ export function PetAgentMood({ activity, hasBlocked, celebrating, dndActive, sle
 
   return (
     <>
-      {celebrating && (
-        <span className="pet-confetti" aria-hidden="true">
-          <i className="c1" />
-          <i className="c2" />
-          <i className="c3" />
-          <i className="c4" />
-          <i className="c5" />
-          <i className="c6" />
-        </span>
-      )}
+      {celebrating && <PetConfetti burstKey={celebrateKey} />}
       {dndActive ? (
         <span
           className="pet-dnd-badge"

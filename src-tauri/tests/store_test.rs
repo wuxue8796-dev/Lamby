@@ -915,3 +915,206 @@ fn language_setting_validates_and_localizes_default_focus_titles() {
         "Take a quick break"
     );
 }
+
+// 2026-12-07：自动会议/投屏免打扰统一收口到 dnd_active，抑制喝水与专注结束强遮罩，结束自动恢复。
+#[test]
+fn auto_meeting_dnd_mutes_reminders_and_focus_overlay_until_meeting_ends() {
+    use lamby_lib::presence::SystemProbe;
+
+    let mut s = Store::memory(now()).unwrap();
+    let mut cfg = s.settings.clone();
+    cfg.focus_end_action = "overlay".into();
+    s.dispatch(Action::SaveSettings { settings: cfg }, now())
+        .unwrap();
+
+    // 检测到麦克风使用（开会中），自动激活免打扰。
+    let mic_probe = SystemProbe {
+        meeting_reason: Some("mic".into()),
+        ..Default::default()
+    };
+    let ev = s.apply_presence(&mic_probe, now()).unwrap();
+    assert!(ev.state_changed);
+    let snap = s.snapshot(now()).unwrap();
+    assert!(snap.dnd_active);
+    assert!(snap.auto_dnd_active);
+    assert_eq!(snap.auto_dnd_reason.as_deref(), Some("mic"));
+
+    // 开会期间原本到点的喝水提醒被抑制。
+    let tick_ev = s.tick(now() + Duration::minutes(46)).unwrap();
+    assert!(!tick_ev.water_due);
+
+    // 开会期间专注自然结束，不弹出全屏休息倒数遮罩避免打断投屏。
+    let start = now() + Duration::minutes(47);
+    s.dispatch(
+        Action::StartQuickFocus {
+            minutes: Some(1),
+            title: Some("会中记录".into()),
+        },
+        start,
+    )
+    .unwrap();
+    for sec in 1..=60 {
+        s.tick(start + Duration::seconds(sec)).unwrap();
+    }
+    assert!(s
+        .snapshot(start + Duration::seconds(60))
+        .unwrap()
+        .focus_end_prompt
+        .is_none());
+
+    // 会议结束（麦克风释放），自动恢复正常状态。
+    let idle_probe = SystemProbe::default();
+    let end_time = start + Duration::seconds(65);
+    s.apply_presence(&idle_probe, end_time).unwrap();
+    let after = s.snapshot(end_time).unwrap();
+    assert!(!after.dnd_active);
+    assert!(!after.auto_dnd_active);
+    assert!(after.auto_dnd_reason.is_none());
+
+    // 关闭自动会议免打扰开关后，麦克风信号不再触发免打扰。
+    let mut disabled = s.settings.clone();
+    disabled.auto_meeting_dnd = false;
+    s.dispatch(Action::SaveSettings { settings: disabled }, end_time)
+        .unwrap();
+    s.apply_presence(&mic_probe, end_time + Duration::seconds(2))
+        .unwrap();
+    let muted_off = s.snapshot(end_time + Duration::seconds(2)).unwrap();
+    assert!(!muted_off.dnd_active);
+    assert!(!muted_off.auto_dnd_active);
+}
+
+// 2026-12-07：离开工位无感检测——看视频防息屏不误判、闲置归来顺延喝水、锁屏立即离开并支持可选暂停专注。
+#[test]
+fn away_detection_avoids_video_false_positive_and_defers_hydration_on_return() {
+    use lamby_lib::presence::SystemProbe;
+
+    let mut s = Store::memory(now()).unwrap();
+    // 1. 看视频/演示（display_sleep_prevented=true）即便 10 分钟不碰键鼠，既不离开也不打瞌睡。
+    let watching_video = SystemProbe {
+        idle_seconds: 600,
+        display_sleep_prevented: true,
+        ..Default::default()
+    };
+    s.apply_presence(&watching_video, now() + Duration::minutes(10))
+        .unwrap();
+    let v_snap = s.snapshot(now() + Duration::minutes(10)).unwrap();
+    assert!(!v_snap.away_active);
+    assert!(!v_snap.system_sleepy);
+
+    // 2. 正常闲置 3 分钟（180s）触发精准系统打瞌睡，但尚未到达 5 分钟离开阈值。
+    let sleepy_time = now() + Duration::minutes(13);
+    s.apply_presence(
+        &SystemProbe {
+            idle_seconds: 185,
+            ..Default::default()
+        },
+        sleepy_time,
+    )
+    .unwrap();
+    let sleepy_snap = s.snapshot(sleepy_time).unwrap();
+    assert!(sleepy_snap.system_sleepy);
+    assert!(!sleepy_snap.away_active);
+
+    // 3. 闲置满 5 分钟（300s）进入离开态；离开 6 分钟后回来动键鼠，自动顺延下一轮喝水提醒（45m）。
+    let away_time = now() + Duration::minutes(40);
+    s.apply_presence(
+        &SystemProbe {
+            idle_seconds: 300,
+            ..Default::default()
+        },
+        away_time,
+    )
+    .unwrap();
+    assert!(s.snapshot(away_time).unwrap().away_active);
+
+    let return_time = away_time + Duration::minutes(6);
+    let ret_ev = s
+        .apply_presence(
+            &SystemProbe {
+                idle_seconds: 0,
+                ..Default::default()
+            },
+            return_time,
+        )
+        .unwrap();
+    assert!(ret_ev.returned_from_away_secs.is_some_and(|secs| secs >= 300));
+    let ret_snap = s.snapshot(return_time).unwrap();
+    assert!(!ret_snap.away_active);
+    assert!(!ret_snap.hydration.pending);
+    assert_eq!(
+        ret_snap.hydration.next_at,
+        return_time + Duration::minutes(s.settings.hydration_interval_minutes)
+    );
+
+    // 4. 开启 pause_focus_on_away 时，锁屏立刻暂停运行中的专注并标记 interrupted。
+    let mut cfg = s.settings.clone();
+    cfg.pause_focus_on_away = true;
+    s.dispatch(Action::SaveSettings { settings: cfg }, return_time)
+        .unwrap();
+    s.dispatch(
+        Action::StartQuickFocus {
+            minutes: Some(25),
+            title: Some("编码".into()),
+        },
+        return_time + Duration::seconds(5),
+    )
+    .unwrap();
+    let lock_ev = s
+        .apply_presence(
+            &SystemProbe {
+                screen_locked: true,
+                ..Default::default()
+            },
+            return_time + Duration::seconds(20),
+        )
+        .unwrap();
+    assert!(lock_ev.should_pause_focus);
+    let paused = s
+        .snapshot(return_time + Duration::seconds(20))
+        .unwrap()
+        .focus
+        .unwrap();
+    assert_eq!(paused.phase, "paused");
+    assert!(paused.interrupted);
+}
+
+// 2026-12-07：校验 v0.4 新增设置项（白噪音类型/音量、离开阈值）并保持合法配置持久化。
+#[test]
+fn v04_ambient_and_away_settings_validate_and_persist() {
+    let mut s = Store::memory(now()).unwrap();
+
+    let mut bad_sound = s.settings.clone();
+    bad_sound.ambient_sound = "ocean".into();
+    assert!(s
+        .dispatch(Action::SaveSettings { settings: bad_sound }, now())
+        .is_err());
+
+    let mut bad_vol = s.settings.clone();
+    bad_vol.ambient_volume = 120;
+    assert!(s
+        .dispatch(Action::SaveSettings { settings: bad_vol }, now())
+        .is_err());
+
+    let mut bad_idle = s.settings.clone();
+    bad_idle.idle_reset_minutes = 0;
+    assert!(s
+        .dispatch(Action::SaveSettings { settings: bad_idle }, now())
+        .is_err());
+
+    let mut good = s.settings.clone();
+    good.ambient_sound = "rain".into();
+    good.ambient_volume = 45;
+    good.ambient_only_during_focus = false;
+    good.idle_reset_minutes = 8;
+    good.edge_peek = false;
+    good.global_shortcuts = false;
+    s.dispatch(Action::SaveSettings { settings: good }, now())
+        .unwrap();
+    let snap = s.snapshot(now()).unwrap();
+    assert_eq!(snap.settings.ambient_sound, "rain");
+    assert_eq!(snap.settings.ambient_volume, 45);
+    assert!(!snap.settings.ambient_only_during_focus);
+    assert_eq!(snap.settings.idle_reset_minutes, 8);
+    assert!(!snap.settings.edge_peek);
+    assert!(!snap.settings.global_shortcuts);
+}

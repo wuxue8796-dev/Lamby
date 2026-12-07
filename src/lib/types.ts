@@ -5,6 +5,8 @@ export type View = 'today' | 'week' | 'upcoming' | 'inbox' | 'done';
 export type FocusEndAction = 'none' | 'overlay' | 'lock_screen';
 export type DndMode = 'off' | '1h' | 'indefinite';
 export type Language = 'zh' | 'en';
+export type AmbientSound = 'off' | 'rain' | 'brown' | 'fireplace';
+export type DockEdge = 'left' | 'right' | null;
 export interface Settings {
   skin: Skin; compactMode: 'pet' | 'capsule'; alwaysOnTop: boolean;
   hydrationEnabled: boolean; hydrationIntervalMinutes: number; hydrationStart: string;
@@ -21,6 +23,16 @@ export interface Settings {
   dndMode: DndMode;
   dndUntil: string | null;
   language: Language;
+  // 2026-12-07：v0.4 无感体验配置（自动会议免打扰、离开工位重置、贴边半隐、全局快捷键、零体积专注白噪音）。
+  autoMeetingDnd: boolean;
+  idleResetEnabled: boolean;
+  idleResetMinutes: number;
+  pauseFocusOnAway: boolean;
+  edgePeek: boolean;
+  globalShortcuts: boolean;
+  ambientSound: AmbientSound;
+  ambientVolume: number;
+  ambientOnlyDuringFocus: boolean;
 }
 export interface FocusEndPrompt { mode: 'overlay' | 'lock_screen'; remainingSeconds: number; taskTitle: string }
 // 2026-12-01：任务支持独立专注时长、独立休息时长、独立专注结束动作、阳历/阴历纪念日与提前提醒设置。
@@ -33,6 +45,10 @@ export interface Snapshot {
   vocabulary:{words:Word[];due:string[];history:Review[];preferences:ReviewPreferences;reviewedToday:number;learned:number};
   reminder:Reminder|null;
   dndActive: boolean;
+  autoDndActive: boolean;
+  autoDndReason: string | null;
+  awayActive: boolean;
+  systemSleepy: boolean;
   today: string; tasks: Task[]; archivedTasks: Task[]; views: Record<View, string[]>; settings: Settings;
   focus: Focus | null; focusEndPrompt: FocusEndPrompt | null; hydration: { pending: boolean; nextAt: string; paused: boolean };
   stats: { completedTasks: number; focusSeconds: number; waterCount: number }; dailyNote: string;

@@ -13,7 +13,7 @@
 [![Windows Installer](https://img.shields.io/badge/Windows%20Setup-3.8%20MB-6F8F76.svg)](https://github.com/wuxue8796-dev/Lamby/releases)
 [![Zero Telemetry](https://img.shields.io/badge/Network%20Telemetry-0%20Requests-2C2E2C.svg)](#隐私与-macos-权限说明)
 [![Auditable Keyboard](https://img.shields.io/badge/keyboard.rs-220%20Lines%20Auditable-E5B25D.svg)](./src-tauri/src/keyboard.rs)
-[![Tests](https://img.shields.io/badge/Automated%20Tests-103%20Passing-6F8F76.svg)](#测试与打包)
+[![Tests](https://img.shields.io/badge/Automated%20Tests-114%20Passing-6F8F76.svg)](#测试与打包)
 [![License: GPL v3](https://img.shields.io/badge/Code%20License-GPLv3-6F8F76.svg)](./LICENSE)
 [![Art License: All Rights Reserved](https://img.shields.io/badge/Artwork%20%26%20Brand-All%20Rights%20Reserved-E5B25D.svg)](./ART_LICENSE.md)
 [![Tech](https://img.shields.io/badge/Stack-Tauri%202%20%7C%20Rust%20%7C%20React%2019%20%7C%20SQLite-2C2E2C.svg)](#技术栈与目录结构)
@@ -36,7 +36,7 @@
 | **前端资源体积（gzip）** | **~110 KB**（JS 100 KB + CSS 9 KB） | 数 MB 起步 | React 19 + 原生 CSS，零重型 UI 框架 |
 | **联网请求 / 遥测上报** | **0 次请求 / 0 账号 / 0 埋点** | 普遍需登录、云同步或含统计 SDK | `Cargo.toml` 零 HTTP 依赖，CSP 锁死本地 `ipc:`，单文件 SQLite WAL 存储 |
 | **跨应用打字权限审计** | 仅 **[220 行纯 Rust](./src-tauri/src/keyboard.rs)** | 闭源黑盒或复杂原生桥接 | 默认关闭，按需开启；仅发敲击脉冲，不读取键位字符、不碰剪贴板 |
-| **自动化验证覆盖** | **103 项**（48 前端 + 55 Rust） | — | 含跨天专注、主线程断言守卫、Hook 无损读写、双语与架构单一入口守卫 |
+| **自动化验证覆盖** | **114 项**（55 前端 + 59 Rust） | — | 含跨天专注、主线程断言守卫、自动会议免打扰、离开工位顺延、贴边半隐、Hook 无损读写与架构守卫 |
 
 > [!NOTE]
 > **持续打磨中**：羊小隅目前仍处于早期迭代阶段，还有不少交互细节、窗口动效与跨平台体验正在陆续优化，项目会持续更新。使用中遇到任何问题或有顺手的建议，欢迎随时提 [Issue](https://github.com/wuxue8796-dev/Lamby/issues) 交流。
