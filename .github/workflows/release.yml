@@ -1,4 +1,5 @@
 # 2026-12-02：标签触发自动构建 macOS（Apple Silicon / Intel）与 Windows（x64）安装包并发布 GitHub Release
+# 2026-12-15：合并 macOS arm64 / x64 至单台 runner 顺序交叉编译，避免并发抢占 macOS runner 触发排队超时
 name: Release
 
 on:
@@ -12,16 +13,8 @@ permissions:
 
 jobs:
   build-macos:
-    name: Build macOS (${{ matrix.arch }})
+    name: Build macOS (arm64 + x64)
     runs-on: macos-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - arch: arm64
-            target: aarch64-apple-darwin
-          - arch: x64
-            target: x86_64-apple-darwin
     steps:
       - uses: actions/checkout@v7
       - uses: pnpm/action-setup@v6
@@ -33,24 +26,28 @@ jobs:
           cache: pnpm
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.target }}
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
-          key: release-${{ matrix.target }}
+          key: release-macos
       - run: pnpm install --frozen-lockfile
-      - name: Build macOS App Bundle
-        run: pnpm tauri build --bundles app --target ${{ matrix.target }}
-      - name: Sign App and Create DMG
+      - name: Build macOS App Bundles (arm64 + x64)
+        run: |
+          pnpm tauri build --bundles app --target aarch64-apple-darwin
+          pnpm tauri build --bundles app --target x86_64-apple-darwin
+      - name: Sign Apps and Create DMGs
         shell: bash
         run: |
           VERSION=$(node -p "require('./package.json').version")
-          APP_PATH="src-tauri/target/${{ matrix.target }}/release/bundle/macos/Lamby.app"
           mkdir -p release-artifacts
-          LAMBY_APP_PATH="$APP_PATH" node scripts/create-dmg.mjs "release-artifacts/Lamby-${VERSION}-macOS-${{ matrix.arch }}.dmg"
+          LAMBY_APP_PATH="src-tauri/target/aarch64-apple-darwin/release/bundle/macos/Lamby.app" \
+            node scripts/create-dmg.mjs "release-artifacts/Lamby-${VERSION}-macOS-arm64.dmg"
+          LAMBY_APP_PATH="src-tauri/target/x86_64-apple-darwin/release/bundle/macos/Lamby.app" \
+            node scripts/create-dmg.mjs "release-artifacts/Lamby-${VERSION}-macOS-x64.dmg"
       - uses: actions/upload-artifact@v7
         with:
-          name: lamby-macos-${{ matrix.arch }}
+          name: lamby-macos
           path: release-artifacts/*.dmg
 
   build-windows:

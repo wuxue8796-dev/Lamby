@@ -1,10 +1,15 @@
 # 2026-12-02：升级至 Node 24 原生 Actions 版本，并新增 macOS 桌面特性编译检查以覆盖 desktop.rs / keyboard.rs
+# 2026-12-15：新增 concurrency 去重，连续提交自动取消旧流水线，避免积压占用 macOS runner 并发额度
 name: CI
 
 on:
   push:
     branches: [main]
   pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   frontend:
