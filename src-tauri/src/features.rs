@@ -38,6 +38,31 @@ pub fn put<T: Serialize>(c: &Connection, kind: &str, id: &str, value: &T) -> Res
     db(c.execute("INSERT INTO features(kind,id,value) VALUES(?1,?2,?3) ON CONFLICT(kind,id) DO UPDATE SET value=excluded.value WHERE value<>excluded.value",params![kind,id,serde_json::to_string(value).map_err(|e|e.to_string())?]))?;
     Ok(())
 }
+// 2026-12-14：启动与跨日时自动清理 30 天前的过期 notice 去重记录（未来永久静默记录时间戳远大于 now，不会被误删）。
+pub fn prune_old_notices(c: &Connection, now: DateTime<Local>) -> Result<usize> {
+    let cutoff = now - Duration::days(30);
+    let mut stmt = db(c.prepare("SELECT id, value FROM features WHERE kind='notice'"))?;
+    let rows = db(stmt.query_map([], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+    }))?;
+    let mut expired_ids = Vec::new();
+    for row in rows {
+        let (notice_id, raw) = db(row)?;
+        if let Ok(ts) = serde_json::from_str::<DateTime<Local>>(&raw) {
+            if ts < cutoff {
+                expired_ids.push(notice_id);
+            }
+        }
+    }
+    let count = expired_ids.len();
+    for notice_id in expired_ids {
+        db(c.execute(
+            "DELETE FROM features WHERE kind='notice' AND id=?1",
+            [notice_id],
+        ))?;
+    }
+    Ok(count)
+}
 pub fn export(c: &Connection) -> Result<Vec<Record>> {
     let mut q = db(c.prepare("SELECT kind,id,value FROM features ORDER BY kind,id"))?;
     let rows = db(q.query_map([], |r| {
@@ -234,18 +259,11 @@ impl Store {
         Ok(true)
     }
 
-    pub(crate) fn reminder(&self, now: DateTime<Local>) -> Result<Option<Reminder>> {
-        if self.hydration.paused
-            || self.hydration.pending
-            || self.focus.as_ref().is_some_and(|f| f.phase != "finished")
-        {
-            return Ok(None);
-        }
-        let mut candidates = task_reminders(&self.tasks()?, now)?;
-        candidates.extend(crate::routines::reminders(&self.conn, now)?);
-        if let Some(r) = crate::vocabulary::reminder(&self.conn, now)? {
-            candidates.push(r)
-        }
+    fn first_unseen_reminder(
+        &self,
+        candidates: Vec<Reminder>,
+        now: DateTime<Local>,
+    ) -> Result<Option<Reminder>> {
         for r in candidates {
             let seen: Option<DateTime<Local>> = get(&self.conn, "notice", &r.id)?;
             if seen.is_none_or(|t| t <= now) {
@@ -253,6 +271,45 @@ impl Store {
             }
         }
         Ok(None)
+    }
+
+    // 2026-12-14：snapshot() 复用已加载的任务、固定计划与词库快照计算提醒，消除重复读库。
+    pub(crate) fn reminder_with_context(
+        &self,
+        tasks: &[Task],
+        routines: &crate::routines::Snapshot,
+        vocab: &crate::vocabulary::Snapshot,
+        now: DateTime<Local>,
+    ) -> Result<Option<Reminder>> {
+        if self.hydration.paused
+            || self.hydration.pending
+            || self.focus.as_ref().is_some_and(|f| f.phase != "finished")
+        {
+            return Ok(None);
+        }
+        let mut candidates = task_reminders(tasks, now)?;
+        candidates.extend(crate::routines::reminders_from_snapshot(routines, now)?);
+        if let Some(r) = crate::vocabulary::reminder_from_snapshot(&self.conn, vocab, now)? {
+            candidates.push(r)
+        }
+        self.first_unseen_reminder(candidates, now)
+    }
+
+    // 2026-12-14：独立提醒探测仅加载配置了提醒元数据的未完成任务，避免在后台 tick 中触发完整 tasks() 与 sessions 聚合。
+    pub(crate) fn reminder(&self, now: DateTime<Local>) -> Result<Option<Reminder>> {
+        if self.hydration.paused
+            || self.hydration.pending
+            || self.focus.as_ref().is_some_and(|f| f.phase != "finished")
+        {
+            return Ok(None);
+        }
+        let remind_tasks = self.remindable_tasks()?;
+        let mut candidates = task_reminders(&remind_tasks, now)?;
+        candidates.extend(crate::routines::reminders(&self.conn, now)?);
+        if let Some(r) = crate::vocabulary::reminder(&self.conn, now)? {
+            candidates.push(r)
+        }
+        self.first_unseen_reminder(candidates, now)
     }
     pub(crate) fn dismiss_reminder(&self, snooze: bool, now: DateTime<Local>) -> Result<()> {
         if let Some(r) = self.reminder(now)? {
@@ -293,5 +350,21 @@ mod tests {
             .claim_reminder_notification("vocab:today:1", now)
             .unwrap());
         let _ = store.snapshot(now).unwrap();
+    }
+
+    // 2026-12-14：验证 30 天 notice 清理仅移除过期记录，保留近 30 天内及永久静默记录。
+    #[test]
+    fn prune_old_notices_removes_expired_and_keeps_recent_or_permanent() {
+        let now = Local::now();
+        let store = Store::memory(now).unwrap();
+        put(&store.conn, "notice", "notified:old", &(now - Duration::days(35))).unwrap();
+        put(&store.conn, "notice", "notified:recent", &(now - Duration::days(5))).unwrap();
+        put(&store.conn, "notice", "perm:dismissed", &(now + Duration::days(36500))).unwrap();
+
+        let removed = prune_old_notices(&store.conn, now).unwrap();
+        assert_eq!(removed, 1);
+        assert!(get::<DateTime<Local>>(&store.conn, "notice", "notified:old").unwrap().is_none());
+        assert!(get::<DateTime<Local>>(&store.conn, "notice", "notified:recent").unwrap().is_some());
+        assert!(get::<DateTime<Local>>(&store.conn, "notice", "perm:dismissed").unwrap().is_some());
     }
 }

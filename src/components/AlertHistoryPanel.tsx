@@ -1,6 +1,6 @@
 // 2026-12-03：外部任务提醒（AI Agent / CLI）历史回看子页，支持中英文双语，点掉气泡后仍可溯源与直达 Herdr 分屏。
 import type { ExternalAlert, Language } from '../lib/types';
-import { clock, dateLabel } from '../lib/format';
+import { alertDuration, clock, dateLabel } from '../lib/format';
 import { getSourceLabel, tr } from '../lib/i18n';
 import { SubpageHeader } from './SubpageHeader';
 
@@ -41,8 +41,13 @@ export function AlertHistoryPanel({ history, today, lang = 'zh', busy, onBack, o
             </div>
             {item.body && <p className="alert-body">{item.body}</p>}
             <div className="alert-foot">
-              <span className="alert-meta">{item.context || (item.status === 'blocked' ? tr(lang, '等待确认', 'Needs approval') : tr(lang, '已完成', 'Completed'))}</span>
-              {item.terminalId && (
+              <span className="alert-meta">
+                {[
+                  item.context || (item.status === 'blocked' ? tr(lang, '等待确认', 'Needs approval') : tr(lang, '已完成', 'Completed')),
+                  item.durationSecs ? `${tr(lang, '耗时 ', '')}${alertDuration(item.durationSecs)}` : '',
+                ].filter(Boolean).join(' · ')}
+              </span>
+              {(item.terminalId || item.appName) && (
                 <button type="button" className="text-button" disabled={busy} onClick={() => onFocus(item)}>
                   {tr(lang, '去看看 →', 'Open →')}
                 </button>

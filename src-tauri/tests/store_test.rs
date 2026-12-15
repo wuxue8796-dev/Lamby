@@ -816,7 +816,7 @@ fn updating_task_during_active_focus_syncs_end_action_and_break_minutes() {
 // 2026-12-02：守卫测试——macOS 全屏遮罩层级提升必须在 run_on_main_thread 中执行，防止后台计时线程调用 AppKit 触发 SIGTRAP 崩溃。
 #[test]
 fn desktop_elevate_overlay_window_runs_on_main_thread() {
-    let src = include_str!("../src/desktop.rs");
+    let src = include_str!("../src/desktop/window.rs");
     let fn_start = src
         .find("fn elevate_overlay_window")
         .expect("elevate_overlay_window 应存在");
@@ -1117,4 +1117,276 @@ fn v04_ambient_and_away_settings_validate_and_persist() {
     assert_eq!(snap.settings.idle_reset_minutes, 8);
     assert!(!snap.settings.edge_peek);
     assert!(!snap.settings.global_shortcuts);
+}
+
+// 2026-12-14：验证后台闲置 tick 不产生冗余状态变更、专注与到期才会触发 state_changed，以及 GROUP BY 聚合与 sessions_task_id 索引正确生效。
+#[test]
+fn idle_tick_skips_state_change_and_tasks_group_by_aggregates_focus_seconds() {
+    let mut s = Store::memory(now()).unwrap();
+    // 1. 闲置状态下连续 tick 仅推进时间，不应触发 state_changed。
+    let idle1 = s.tick(now() + Duration::seconds(1)).unwrap();
+    assert!(!idle1.state_changed);
+    assert!(!idle1.water_due);
+    let idle2 = s.tick(now() + Duration::seconds(2)).unwrap();
+    assert!(!idle2.state_changed);
+
+    // 2. 创建两个任务并各跑一段专注，验证 GROUP BY 聚合准确累加各自 focus_seconds。
+    s.dispatch(
+        Action::CreateTask {
+            draft: draft("任务 A", Some("2026-11-30"), "none"),
+        },
+        now() + Duration::seconds(3),
+    )
+    .unwrap();
+    s.dispatch(
+        Action::CreateTask {
+            draft: draft("任务 B", Some("2026-11-30"), "none"),
+        },
+        now() + Duration::seconds(3),
+    )
+    .unwrap();
+    let snap = s.snapshot(now() + Duration::seconds(3)).unwrap();
+    let id_a = snap.tasks.iter().find(|t| t.title == "任务 A").unwrap().id.clone();
+    let id_b = snap.tasks.iter().find(|t| t.title == "任务 B").unwrap().id.clone();
+
+    // 任务 A 跑两段（10s + 15s = 25s），任务 B 跑 0s。
+    let t0 = now() + Duration::seconds(4);
+    s.dispatch(Action::StartFocus { task_id: id_a.clone() }, t0).unwrap();
+    for i in 1..=10 {
+        let ev = s.tick(t0 + Duration::seconds(i)).unwrap();
+        assert!(ev.state_changed, "运行中专注每秒推进应标记 state_changed");
+    }
+    s.dispatch(Action::StopFocus, t0 + Duration::seconds(10)).unwrap();
+
+    let t1 = t0 + Duration::seconds(11);
+    s.dispatch(Action::StartFocus { task_id: id_a.clone() }, t1).unwrap();
+    for i in 1..=15 {
+        s.tick(t1 + Duration::seconds(i)).unwrap();
+    }
+    // 暂停后 tick 不再产生 state_changed。
+    s.dispatch(Action::PauseFocus, t1 + Duration::seconds(15)).unwrap();
+    let paused_tick = s.tick(t1 + Duration::seconds(16)).unwrap();
+    assert!(!paused_tick.state_changed);
+
+    s.dispatch(Action::StopFocus, t1 + Duration::seconds(17)).unwrap();
+    let after = s.snapshot(t1 + Duration::seconds(17)).unwrap();
+    let task_a = after.tasks.iter().find(|t| t.id == id_a).unwrap();
+    let task_b = after.tasks.iter().find(|t| t.id == id_b).unwrap();
+    assert_eq!(task_a.focus_seconds, 25);
+    assert_eq!(task_b.focus_seconds, 0);
+}
+
+// 2026-12-14：验证状态机准确性——离开满阈值后继续保持 system_sleepy 不突兀醒来、短阈值自适应、回归后空闲 10s 不卡死 away_active、防息屏唤醒不误判回归。
+#[test]
+fn presence_state_machine_keeps_sleepy_while_away_and_recovers_cleanly() {
+    use lamby_lib::presence::SystemProbe;
+
+    let mut s = Store::memory(now()).unwrap();
+    // 1. 闲置 5 分钟进入离开态时，system_sleepy 必须保持 true（避免小羊 3 分钟睡着、5 分钟突然睁眼醒来）。
+    let t_away = now() + Duration::minutes(5);
+    s.apply_presence(
+        &SystemProbe {
+            idle_seconds: 300,
+            ..Default::default()
+        },
+        t_away,
+    )
+    .unwrap();
+    let away_snap = s.snapshot(t_away).unwrap();
+    assert!(away_snap.away_active);
+    assert!(away_snap.system_sleepy);
+
+    // 2. 离开期间若后台程序短暂触发 display_sleep_prevented，但 idle_seconds 仍 >= 阈值，不应误判为已回到工位。
+    let t_bg = t_away + Duration::minutes(1);
+    s.apply_presence(
+        &SystemProbe {
+            idle_seconds: 360,
+            display_sleep_prevented: true,
+            ..Default::default()
+        },
+        t_bg,
+    )
+    .unwrap();
+    assert!(s.snapshot(t_bg).unwrap().away_active);
+
+    // 3. 真正回到工位后动了一下鼠标并静看屏幕 10 秒（idle_seconds=10 < 300），必须正常解除 away_active 而不卡死。
+    let t_return = t_away + Duration::minutes(6);
+    let ret_ev = s
+        .apply_presence(
+            &SystemProbe {
+                idle_seconds: 10,
+                ..Default::default()
+            },
+            t_return,
+        )
+        .unwrap();
+    assert!(ret_ev.returned_from_away_secs.is_some());
+    let ret_snap = s.snapshot(t_return).unwrap();
+    assert!(!ret_snap.away_active);
+    assert!(!ret_snap.system_sleepy);
+
+    // 4. 当用户将离开阈值调低至 2 分钟（< 180s）时，达到 2 分钟同样同时进入 away_active 与 system_sleepy。
+    let mut cfg = s.settings.clone();
+    cfg.idle_reset_minutes = 2;
+    s.dispatch(Action::SaveSettings { settings: cfg }, t_return + Duration::seconds(1))
+        .unwrap();
+    let t_short = t_return + Duration::minutes(3);
+    s.apply_presence(
+        &SystemProbe {
+            idle_seconds: 120,
+            ..Default::default()
+        },
+        t_short,
+    )
+    .unwrap();
+    let short_snap = s.snapshot(t_short).unwrap();
+    assert!(short_snap.away_active);
+    assert!(short_snap.system_sleepy);
+}
+
+// 2026-12-14：验证 20-20-20 护眼微提醒、与喝水互斥防堆叠、离开归来顺延、自定义皮肤校验、近 7 天周统计与轻量 tick_state。
+#[test]
+fn eye_care_weekly_stats_custom_skin_and_tick_state_work_end_to_end() {
+    use lamby_lib::presence::SystemProbe;
+
+    let mut s = Store::memory(now()).unwrap();
+
+    // 1. 合法自定义皮肤标识通过，非法路径穿越被拒绝。
+    let mut custom_ok = s.settings.clone();
+    custom_ok.skin = "custom:my-cat_01".into();
+    custom_ok.eye_care_enabled = true;
+    custom_ok.eye_care_interval_minutes = 20;
+    s.dispatch(Action::SaveSettings { settings: custom_ok }, now())
+        .unwrap();
+
+    let mut custom_bad = s.settings.clone();
+    custom_bad.skin = "custom:../evil".into();
+    assert!(s
+        .dispatch(Action::SaveSettings { settings: custom_bad }, now())
+        .is_err());
+
+    // 2. 20 分钟后触发护眼提醒（此时尚未到 45 分钟喝水）。
+    for m in 1..=20 {
+        s.tick(now() + Duration::minutes(m)).unwrap();
+    }
+    let at20 = now() + Duration::minutes(20);
+    let ts = s.tick_state(at20, None).unwrap();
+    assert!(ts.eye_care.pending);
+    assert!(!ts.hydration.pending);
+
+    // 确认远眺后推迟至下一个 20 分钟；稍后则推迟 5 分钟。
+    s.dispatch(Action::SnoozeEyeCare, at20).unwrap();
+    assert!(!s.snapshot(at20).unwrap().eye_care.pending);
+    for m in 1..=5 {
+        s.tick(at20 + Duration::minutes(m)).unwrap();
+    }
+    assert!(s.snapshot(at20 + Duration::minutes(5)).unwrap().eye_care.pending);
+    s.dispatch(Action::ConfirmEyeCare, at20 + Duration::minutes(5))
+        .unwrap();
+    assert!(!s.snapshot(at20 + Duration::minutes(5)).unwrap().eye_care.pending);
+
+    // 3. 当喝水与护眼同时到期时，喝水优先且互斥不堆叠。
+    for m in 6..=25 {
+        s.tick(at20 + Duration::minutes(m)).unwrap();
+    }
+    let at45 = now() + Duration::minutes(45);
+    let snap45 = s.snapshot(at45).unwrap();
+    assert!(snap45.hydration.pending);
+    assert!(!snap45.eye_care.pending);
+
+    // 4. 离开工位达到阈值归来后，护眼与喝水一并温柔顺延。
+    s.apply_presence(
+        &SystemProbe {
+            idle_seconds: 300,
+            ..Default::default()
+        },
+        at45 + Duration::minutes(1),
+    )
+    .unwrap();
+    let returned_at = at45 + Duration::minutes(7);
+    s.apply_presence(
+        &SystemProbe {
+            idle_seconds: 0,
+            ..Default::default()
+        },
+        returned_at,
+    )
+    .unwrap();
+    let after_ret = s.snapshot(returned_at).unwrap();
+    assert!(!after_ret.eye_care.pending);
+    assert_eq!(after_ret.eye_care.next_at, returned_at + Duration::minutes(20));
+
+    // 5. 近 7 天节律统计返回连续 7 日，并在今天记录一次专注与喝水后准确反映。
+    s.dispatch(
+        Action::StartQuickFocus {
+            minutes: Some(1),
+            title: Some("周统计验证".into()),
+        },
+        returned_at + Duration::seconds(1),
+    )
+    .unwrap();
+    for sec in 2..=31 {
+        s.tick(returned_at + Duration::seconds(sec)).unwrap();
+    }
+    let live_ts = s.tick_state(returned_at + Duration::seconds(31), None).unwrap();
+    assert_eq!(live_ts.today_focus_seconds, 30);
+    let week_snap = s.snapshot(returned_at + Duration::seconds(31)).unwrap();
+    assert_eq!(week_snap.weekly_stats.len(), 7);
+    assert_eq!(week_snap.weekly_stats.last().unwrap().date, week_snap.today);
+    assert_eq!(week_snap.weekly_stats.last().unwrap().focus_seconds, 30);
+}
+
+// 2026-12-15：验证 v0.6 前台应用自动静默名单、菜单栏开关持久化与全屏休息遮罩一键延后 5 分钟。
+#[test]
+fn v06_quiet_apps_auto_dnd_and_break_postpone_work_end_to_end() {
+    use lamby_lib::presence::SystemProbe;
+
+    let mut s = Store::memory(now()).unwrap();
+    let mut cfg = s.settings.clone();
+    cfg.auto_meeting_dnd = false;
+    cfg.tray_status_enabled = false;
+    cfg.quiet_apps = vec!["  OBS ".into(), "obs".into(), "Keynote".into()];
+    s.dispatch(Action::SaveSettings { settings: cfg }, now())
+        .unwrap();
+    assert_eq!(s.settings.quiet_apps, vec!["OBS", "Keynote"]);
+    assert!(!s.settings.tray_status_enabled);
+
+    // 命中静默应用时自动静音，切走后自动恢复。
+    s.apply_presence(
+        &SystemProbe {
+            frontmost_app: Some("OBS Studio".into()),
+            ..Default::default()
+        },
+        now() + Duration::seconds(2),
+    )
+    .unwrap();
+    let muted = s.snapshot(now() + Duration::seconds(2)).unwrap();
+    assert!(muted.dnd_active);
+    assert!(muted.auto_dnd_active);
+    assert_eq!(muted.auto_dnd_reason.as_deref(), Some("app:OBS Studio"));
+
+    s.apply_presence(
+        &SystemProbe {
+            frontmost_app: Some("Cursor".into()),
+            ..Default::default()
+        },
+        now() + Duration::seconds(4),
+    )
+    .unwrap();
+    let normal = s.snapshot(now() + Duration::seconds(4)).unwrap();
+    assert!(!normal.dnd_active);
+    assert!(normal.auto_dnd_reason.is_none());
+
+    // 休息阶段支持顺手延后 5 分钟继续专注，并保留 overlay 结束动作。
+    let t_break = now() + Duration::seconds(5);
+    s.dispatch(Action::StartBreak, t_break).unwrap();
+    assert_eq!(s.snapshot(t_break).unwrap().focus.unwrap().kind, "break");
+    let t_ext = now() + Duration::seconds(10);
+    s.dispatch(Action::ExtendFocus { minutes: 5 }, t_ext)
+        .unwrap();
+    let extended = s.snapshot(t_ext).unwrap().focus.unwrap();
+    assert_eq!(extended.kind, "focus");
+    assert_eq!(extended.phase, "running");
+    assert_eq!(extended.planned_seconds, 300);
+    assert_eq!(extended.end_action.as_deref(), Some("overlay"));
 }

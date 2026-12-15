@@ -3,9 +3,9 @@
 // 2026-12-03：专注计时条接入中英文双语，保持极简沙漏与悬停约剩分钟数交互。
 // 2026-12-01：按原型方案一落地「极简小沙漏 + 悬停显分钟」与「专注结束卡内一体化融合」，去跳秒分心并消除双浮窗叠放。
 import { useId } from 'react';
-import type { AmbientSound, Focus, FocusEndAction, FocusEndPrompt, Language, Send, Skin } from '../lib/types';
+import type { AmbientSound, CustomSkin, Focus, FocusEndAction, FocusEndPrompt, Language, Send, Skin } from '../lib/types';
 import { tr } from '../lib/i18n';
-import { Pet, PetConfetti } from './Pet';
+import { FocusPet } from './Pet';
 import { WaveIcon, WaveOffIcon } from './Icons';
 import type { TypingState } from '../lib/useTypingReaction';
 
@@ -37,13 +37,16 @@ function HourglassIcon({ progress, running }: { progress: number; running: boole
   );
 }
 
-export function FocusBar({ focus: f, focusEndPrompt = null, skin, lang = 'zh', defaultFocusEndAction = 'none', typingState = 'idle', celebrating = false, celebrateKey = 0, ambientSound = 'off', dndActive = false, onToggleAmbient, send, busy, onOpen, onDragStart, onDragMove }: {
+export function FocusBar({ focus: f, focusEndPrompt = null, skin, customSkins, lang = 'zh', defaultFocusEndAction = 'none', keyboardReaction = false, typingState, onError, celebrating = false, celebrateKey = 0, ambientSound = 'off', dndActive = false, onToggleAmbient, send, busy, onOpen, onDragStart, onDragMove }: {
   focus: Focus;
   focusEndPrompt?: FocusEndPrompt | null;
   skin: Skin;
+  customSkins?: CustomSkin[];
   lang?: Language;
   defaultFocusEndAction?: FocusEndAction;
+  keyboardReaction?: boolean;
   typingState?: TypingState;
+  onError?: (message: string) => void;
   celebrating?: boolean;
   celebrateKey?: number;
   ambientSound?: AmbientSound;
@@ -88,6 +91,7 @@ export function FocusBar({ focus: f, focusEndPrompt = null, skin, lang = 'zh', d
 
   return <section
     className="lamby-focus"
+    data-hit-target="box"
     aria-label={tr(lang, '专注计时', 'Focus timer')}
     title={tr(lang, '按住拖动到任意角落 · 悬停查看大约剩余时间', 'Drag to move · Hover to see remaining minutes')}
     onPointerDown={e => {
@@ -97,10 +101,17 @@ export function FocusBar({ focus: f, focusEndPrompt = null, skin, lang = 'zh', d
     onPointerMove={onDragMove}
   >
     <div className="focus-row">
-      <span className="focus-pet-slot">
-        <Pet skin={skin} state={celebrating ? 'celebrate' : f.kind === 'break' ? 'stretch' : finished ? 'idle' : typingState === 'idle' ? 'lying' : typingState} size={skin === 'pixel' ? 36 : 44} />
-        {celebrating && <PetConfetti burstKey={celebrateKey} compact />}
-      </span>
+      <FocusPet
+        skin={skin}
+        customSkins={customSkins}
+        focusKind={f.kind}
+        focusPhase={f.phase}
+        celebrating={celebrating}
+        celebrateKey={celebrateKey}
+        keyboardReaction={keyboardReaction}
+        typingStateOverride={typingState}
+        onError={onError}
+      />
       <div className="focus-info">
         <button className="focus-task-name text-button" title={f.title} onClick={onOpen}>{f.title}</button>
         <div className="focus-hint">{hintText}</div>

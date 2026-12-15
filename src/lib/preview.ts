@@ -16,12 +16,25 @@ export function previewSnapshot(skin: Skin = 'bongo'): Snapshot {
       dndMode: 'off', dndUntil: null, language: 'zh',
       autoMeetingDnd: true, idleResetEnabled: true, idleResetMinutes: 5, pauseFocusOnAway: false,
       edgePeek: true, globalShortcuts: true, ambientSound: 'off', ambientVolume: 35, ambientOnlyDuringFocus: true,
+      eyeCareEnabled: false, eyeCareIntervalMinutes: 20,
+      trayStatusEnabled: true, quietApps: [],
     },
     tasks: [
       { id: 'preview-1', title: '整理今天要做的事', plannedDate: '2026-11-30', important: true, note: '', repeatRule: 'none', ruleId: null, completedAt: null, completedDate: null, archived: false, createdAt: '2026-11-30T09:00:00+08:00', focusSeconds: 1500 },
       { id: 'preview-2', title: '给自己留一点专注时间', plannedDate: '2026-11-30', important: false, note: '', repeatRule: 'none', ruleId: null, completedAt: null, completedDate: null, archived: false, createdAt: '2026-11-30T09:01:00+08:00', focusSeconds: 0 },
     ], archivedTasks: [], views: { today: ['preview-1', 'preview-2'], week: ['preview-1', 'preview-2'], upcoming: [], inbox: [], done: [] },
     focus: null, focusEndPrompt: null, hydration: { pending: false, nextAt: '2026-11-30T11:45:00+08:00', paused: false },
-    stats: { completedTasks: 0, focusSeconds: 1500, waterCount: 2 }, dailyNote: '',
+    eyeCare: { pending: false, nextAt: '2026-11-30T10:20:00+08:00' },
+    stats: { completedTasks: 0, focusSeconds: 1500, waterCount: 2 },
+    weeklyStats: [
+      { date: '2026-11-24', completedTasks: 2, focusSeconds: 3000, waterCount: 4 },
+      { date: '2026-11-25', completedTasks: 3, focusSeconds: 4500, waterCount: 5 },
+      { date: '2026-11-26', completedTasks: 1, focusSeconds: 1500, waterCount: 3 },
+      { date: '2026-11-27', completedTasks: 4, focusSeconds: 5400, waterCount: 6 },
+      { date: '2026-11-28', completedTasks: 0, focusSeconds: 0, waterCount: 1 },
+      { date: '2026-11-29', completedTasks: 2, focusSeconds: 2700, waterCount: 3 },
+      { date: '2026-11-30', completedTasks: 0, focusSeconds: 1500, waterCount: 2 },
+    ],
+    dailyNote: '',
   };
 }

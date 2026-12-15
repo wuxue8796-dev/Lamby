@@ -25,4 +25,11 @@ it('产品原型 HTML 记录最新 UI/UX 交互与演进时间轴', () => {
   expect(proto).toContain('id="v040-ambient-hub"');
   expect(proto).toContain('2026-12-07');
   expect(proto).toContain('v4SetAmbient');
+  // 2026-12-14：校验 v0.4.1 性能与状态精度优化已同步记录原型。
+  expect(proto).toContain('2026-12-14');
+});
+// 2026-12-14：守卫测试——App.tsx 不直接订阅 useTypingReaction，防止高频敲键触发整页重渲染。
+it('打字联动下沉到局部小羊组件，App.tsx 不直接调用 useTypingReaction', () => {
+  const appSource = readFileSync(join(process.cwd(), 'src/App.tsx'), 'utf8');
+  expect(appSource).not.toContain('useTypingReaction');
 });

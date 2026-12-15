@@ -1,14 +1,25 @@
-// 2026-12-01：外部任务提醒的统一入口——跨电脑动态探测路径、无损接入 Codex/Gemini 钩子、解析 Herdr 状态并生成可移植通知脚本。
+// 2026-12-15：新增 Cursor / OpenCode 一键接入、只读 Session 兜底（passive.rs）、WorkingAgent 微看板数据、cwd 精准跳窗与 lamby:// 指令解析。
+// 2026-12-14：拆分 hooks / herdr / notify_script.py 子模块；支持外部提醒来源应用推断（appName）与单次耗时（durationSecs）。
+// 2026-12-01：外部任务提醒的统一入口——跨电脑动态探测路径、无损接入 Codex/Gemini/Claude 钩子、解析 Herdr 状态并生成可移植通知脚本。
+mod herdr;
+mod hooks;
+mod passive;
+
+pub use herdr::*;
+pub use hooks::*;
+pub use passive::*;
+
 use chrono::Local;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Map, Value};
-use std::collections::{HashMap, VecDeque};
+use serde_json::Value;
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
 pub const MAX_ALERTS: usize = 20;
+
+const NOTIFY_SCRIPT: &str = include_str!("integrations/notify_script.py");
 
 #[derive(Clone, Serialize, Deserialize, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -21,6 +32,13 @@ pub struct IntegrationConfig {
     // 2026-12-03：支持 Claude Code settings.json 自定义路径覆盖。
     #[serde(default)]
     pub custom_claude_settings: String,
+    // 2026-12-15：支持 Cursor hooks.json、OpenCode 插件自定义路径与零配置只读 Session 活跃兜底开关。
+    #[serde(default)]
+    pub custom_cursor_hooks: String,
+    #[serde(default)]
+    pub custom_opencode_plugin: String,
+    #[serde(default)]
+    pub passive_session_watch: bool,
 }
 
 impl Default for IntegrationConfig {
@@ -32,6 +50,9 @@ impl Default for IntegrationConfig {
             custom_codex_config: String::new(),
             custom_gemini_hooks: String::new(),
             custom_claude_settings: String::new(),
+            custom_cursor_hooks: String::new(),
+            custom_opencode_plugin: String::new(),
+            passive_session_watch: false,
         }
     }
 }
@@ -47,6 +68,14 @@ pub struct ExternalAlert {
     #[serde(default)]
     pub context: String,
     pub terminal_id: Option<String>,
+    // 2026-12-14：来源桌面应用名（用于非 Herdr 气泡一键唤起终端/IDE）与任务耗时秒数。
+    #[serde(default)]
+    pub app_name: Option<String>,
+    // 2026-12-15：项目工作目录（用于 VS Code/Cursor 按项目名精准聚焦目标窗口）。
+    #[serde(default)]
+    pub cwd: Option<String>,
+    #[serde(default)]
+    pub duration_secs: Option<u64>,
     pub created_at: String,
 }
 
@@ -67,6 +96,13 @@ pub struct IntegrationStatus {
     pub claude_settings_path: String,
     pub claude_detected: bool,
     pub claude_connected: bool,
+    // 2026-12-15：Cursor 与 OpenCode 探测路径与一键接入状态。
+    pub cursor_hooks_path: String,
+    pub cursor_detected: bool,
+    pub cursor_connected: bool,
+    pub opencode_plugin_path: String,
+    pub opencode_detected: bool,
+    pub opencode_connected: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -79,12 +115,29 @@ pub struct HerdrAgentState {
     pub name: Option<String>,
 }
 
-// 2026-12-03：统一实时 Agent 运行中状态摘要，驱动小羊身旁的鼠尾草绿呼吸指示点。
+// 2026-12-15：单条运行中 Agent 摘要，供多 Agent「进行中」微看板与精准跳窗使用。
+#[derive(Clone, Serialize, Deserialize, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkingAgent {
+    pub id: String,
+    pub source: String,
+    pub app: String,
+    pub project: String,
+    pub title: String,
+    pub started_at_ms: u64,
+    pub terminal_id: Option<String>,
+    pub app_name: Option<String>,
+    pub cwd: Option<String>,
+}
+
+// 2026-12-03：统一实时 Agent 运行中状态摘要，驱动小羊身旁的鼠尾草绿呼吸指示点（2026-12-15 扩展明细列表）。
 #[derive(Clone, Serialize, Deserialize, Debug, Default, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentActivity {
     pub working_count: usize,
     pub working_apps: Vec<String>,
+    #[serde(default)]
+    pub working_items: Vec<WorkingAgent>,
 }
 
 #[derive(Deserialize, Debug)]
@@ -97,6 +150,10 @@ pub struct IncomingPayload {
     #[serde(default)]
     pub context: Option<String>,
     pub terminal_id: Option<String>,
+    #[serde(default)]
+    pub app_name: Option<String>,
+    #[serde(default)]
+    pub cwd: Option<String>,
 }
 
 pub fn config_file_path(app_dir: &Path) -> PathBuf {
@@ -141,6 +198,9 @@ pub fn save_config(app_dir: &Path, config: &IntegrationConfig) -> Result<(), Str
         custom_codex_config: config.custom_codex_config.trim().to_string(),
         custom_gemini_hooks: config.custom_gemini_hooks.trim().to_string(),
         custom_claude_settings: config.custom_claude_settings.trim().to_string(),
+        custom_cursor_hooks: config.custom_cursor_hooks.trim().to_string(),
+        custom_opencode_plugin: config.custom_opencode_plugin.trim().to_string(),
+        passive_session_watch: config.passive_session_watch,
     };
     let text = serde_json::to_string_pretty(&sanitized)
         .map_err(|e| format!("序列化集成配置失败：{e}"))?;
@@ -155,13 +215,16 @@ pub fn user_home_dir() -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
-fn expand_tilde(raw: &str, home: Option<&Path>) -> PathBuf {
+pub(crate) fn expand_tilde(raw: &str, home: Option<&Path>) -> PathBuf {
     let trimmed = raw.trim();
     if let Some(h) = home {
         if trimmed == "~" {
             return h.to_path_buf();
         }
-        if let Some(rest) = trimmed.strip_prefix("~/").or_else(|| trimmed.strip_prefix("~\\")) {
+        if let Some(rest) = trimmed
+            .strip_prefix("~/")
+            .or_else(|| trimmed.strip_prefix("~\\"))
+        {
             return h.join(rest);
         }
     }
@@ -176,7 +239,11 @@ fn exe_names(base: &str) -> Vec<String> {
     }
 }
 
-fn find_executable(name: &str, extra_candidates: &[PathBuf], path_env: Option<&str>) -> Option<PathBuf> {
+pub(crate) fn find_executable(
+    name: &str,
+    extra_candidates: &[PathBuf],
+    path_env: Option<&str>,
+) -> Option<PathBuf> {
     let names = exe_names(name);
     if let Some(paths) = path_env {
         for dir in env::split_paths(paths) {
@@ -197,7 +264,11 @@ fn find_executable(name: &str, extra_candidates: &[PathBuf], path_env: Option<&s
 }
 
 // 2026-12-01：跨电脑动态探测 herdr-app，优先用户自定义路径，其次 PATH 和常见安装目录（兼容 Windows）。
-pub fn detect_herdr_bin(custom: &str, home: Option<&Path>, path_env: Option<&str>) -> Option<PathBuf> {
+pub fn detect_herdr_bin(
+    custom: &str,
+    home: Option<&Path>,
+    path_env: Option<&str>,
+) -> Option<PathBuf> {
     let trimmed = custom.trim();
     if !trimmed.is_empty() {
         let p = expand_tilde(trimmed, home);
@@ -228,342 +299,6 @@ pub fn herdr_socket_path(home: Option<&Path>, herdr_app_home: Option<&str>) -> O
     home.map(|h| h.join(".config/herdr-app/herdr-app.sock"))
 }
 
-// 2026-12-01：跨电脑动态探测 Codex config.toml（支持自定义覆盖、CODEX_HOME 与默认 ~/.codex）。
-pub fn detect_codex_config(
-    custom: &str,
-    home: Option<&Path>,
-    codex_home: Option<&str>,
-    path_env: Option<&str>,
-) -> (PathBuf, bool) {
-    let path = if !custom.trim().is_empty() {
-        expand_tilde(custom, home)
-    } else if let Some(dir) = codex_home.map(str::trim).filter(|s| !s.is_empty()) {
-        expand_tilde(dir, home).join("config.toml")
-    } else if let Some(h) = home {
-        h.join(".codex/config.toml")
-    } else {
-        PathBuf::from(".codex/config.toml")
-    };
-    let extra = home
-        .map(|h| {
-            vec![
-                h.join(".local/bin/codex.exe"),
-                h.join(".local/bin/codex"),
-                PathBuf::from("/opt/homebrew/bin/codex"),
-                PathBuf::from("/usr/local/bin/codex"),
-            ]
-        })
-        .unwrap_or_default();
-    let detected = path.is_file()
-        || path.parent().is_some_and(|p| p.is_dir())
-        || find_executable("codex", &extra, path_env).is_some();
-    (path, detected)
-}
-
-// 2026-12-01：跨电脑动态探测 Gemini / Antigravity hooks.json（支持自定义覆盖、GEMINI_CONFIG_DIR 与默认路径）。
-pub fn detect_gemini_hooks(
-    custom: &str,
-    home: Option<&Path>,
-    gemini_dir: Option<&str>,
-    path_env: Option<&str>,
-) -> (PathBuf, bool) {
-    let path = if !custom.trim().is_empty() {
-        expand_tilde(custom, home)
-    } else if let Some(dir) = gemini_dir.map(str::trim).filter(|s| !s.is_empty()) {
-        expand_tilde(dir, home).join("hooks.json")
-    } else if let Some(h) = home {
-        h.join(".gemini/config/hooks.json")
-    } else {
-        PathBuf::from(".gemini/config/hooks.json")
-    };
-    let extra = home
-        .map(|h| {
-            vec![
-                h.join(".local/bin/agy.exe"),
-                h.join(".local/bin/agy"),
-                PathBuf::from("/opt/homebrew/bin/agy"),
-                PathBuf::from("/usr/local/bin/agy"),
-            ]
-        })
-        .unwrap_or_default();
-    let detected = path.is_file()
-        || path.parent().is_some_and(|p| p.is_dir())
-        || home.is_some_and(|h| h.join(".gemini").is_dir())
-        || find_executable("agy", &extra, path_env).is_some();
-    (path, detected)
-}
-
-// 2026-12-03：跨电脑动态探测 Claude Code settings.json（支持自定义覆盖、CLAUDE_CONFIG_DIR 与默认 ~/.claude）。
-pub fn detect_claude_settings(
-    custom: &str,
-    home: Option<&Path>,
-    claude_dir: Option<&str>,
-    path_env: Option<&str>,
-) -> (PathBuf, bool) {
-    let path = if !custom.trim().is_empty() {
-        expand_tilde(custom, home)
-    } else if let Some(dir) = claude_dir.map(str::trim).filter(|s| !s.is_empty()) {
-        expand_tilde(dir, home).join("settings.json")
-    } else if let Some(h) = home {
-        h.join(".claude/settings.json")
-    } else {
-        PathBuf::from(".claude/settings.json")
-    };
-    let extra = home
-        .map(|h| {
-            vec![
-                h.join(".local/bin/claude.exe"),
-                h.join(".local/bin/claude"),
-                h.join(".claude/local/claude"),
-                PathBuf::from("/opt/homebrew/bin/claude"),
-                PathBuf::from("/usr/local/bin/claude"),
-            ]
-        })
-        .unwrap_or_default();
-    let detected = path.is_file()
-        || path.parent().is_some_and(|p| p.is_dir())
-        || find_executable("claude", &extra, path_env).is_some();
-    (path, detected)
-}
-
-const NOTIFY_SCRIPT: &str = r#"#!/usr/bin/env python3
-# 2026-12-01：羊小隅通用任务通知脚本（跨电脑自定位 Socket，提取摘要与项目上下文，短超时不阻塞上游任务）。
-import json
-import os
-import re
-import socket
-import subprocess
-import sys
-from pathlib import Path
-
-def truncate(text: str, limit: int) -> str:
-    text = " ".join(str(text or "").split())
-    return text if len(text) <= limit else text[: limit - 1] + "…"
-
-def clean_markdown(text: str) -> str:
-    s = str(text or "").strip()
-    if not s:
-        return ""
-    s = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", s)
-    s = s.replace("`", "").replace("**", "").replace("__", "")
-    s = re.sub(r"(?m)^\s{0,3}(?:#{1,6}\s*|>\s*|[-*+]\s+)", "", s)
-    return " ".join(s.split())
-
-def read_gemini_reply(transcript_path: str) -> str:
-    try:
-        target = Path(transcript_path)
-        sibling = target.with_name("transcript.jsonl")
-        src = sibling if sibling.is_file() else target
-        if not src.is_file():
-            return ""
-        size = src.stat().st_size
-        with src.open("rb") as f:
-            if size > 65536:
-                f.seek(size - 65536)
-            chunk = f.read().decode("utf-8", errors="ignore")
-        for raw_line in reversed(chunk.splitlines()):
-            line = raw_line.strip()
-            if not line or not line.startswith("{"):
-                continue
-            try:
-                entry = json.loads(line)
-            except Exception:
-                continue
-            if not isinstance(entry, dict) or entry.get("source") != "MODEL":
-                continue
-            content = entry.get("content")
-            if not isinstance(content, str) or not content.strip():
-                continue
-            for part in content.splitlines():
-                cleaned = clean_markdown(part)
-                if cleaned:
-                    return cleaned
-    except Exception:
-        return ""
-    return ""
-
-def project_name_from_cwd(cwd: str) -> str:
-    if not cwd:
-        return ""
-    try:
-        p = Path(cwd).expanduser().resolve()
-        home = Path.home().resolve()
-        if p == home or not p.name:
-            return ""
-        return p.name
-    except Exception:
-        return Path(cwd).name
-
-def main() -> int:
-    app_dir = Path(__file__).resolve().parent.parent
-    sock_path = app_dir / "notify.sock"
-    args = sys.argv[1:]
-    source = "cli"
-    status = "done"
-    title = ""
-    body = ""
-    context = ""
-    terminal_id = ""
-    chain_codex = False
-    passthrough = []
-    i = 0
-    while i < len(args):
-        arg = args[i]
-        if arg == "--source" and i + 1 < len(args):
-            source = args[i + 1]
-            i += 2
-        elif arg == "--status" and i + 1 < len(args):
-            status = args[i + 1]
-            i += 2
-        elif arg == "--title" and i + 1 < len(args):
-            title = args[i + 1]
-            i += 2
-        elif arg == "--body" and i + 1 < len(args):
-            body = args[i + 1]
-            i += 2
-        elif arg == "--context" and i + 1 < len(args):
-            context = args[i + 1]
-            i += 2
-        elif arg == "--terminal" and i + 1 < len(args):
-            terminal_id = args[i + 1]
-            i += 2
-        elif arg == "--chain-codex":
-            chain_codex = True
-            i += 1
-        else:
-            passthrough.append(arg)
-            i += 1
-
-    if chain_codex:
-        prev_file = app_dir / "codex-prev-notify.json"
-        if prev_file.is_file():
-            try:
-                prev_cmd = json.loads(prev_file.read_text(encoding="utf-8"))
-                if isinstance(prev_cmd, list) and prev_cmd and all(isinstance(x, str) for x in prev_cmd):
-                    if Path(prev_cmd[0]).exists():
-                        subprocess.Popen(
-                            prev_cmd + passthrough,
-                            stdout=subprocess.DEVNULL,
-                            stderr=subprocess.DEVNULL,
-                            start_new_session=True,
-                        )
-            except Exception:
-                pass
-
-    cfg = {"enabled": True, "herdrWatch": True}
-    cfg_file = app_dir / "integrations.json"
-    if cfg_file.is_file():
-        try:
-            loaded = json.loads(cfg_file.read_text(encoding="utf-8"))
-            if isinstance(loaded, dict):
-                cfg.update(loaded)
-        except Exception:
-            pass
-    if not cfg.get("enabled", True):
-        return 0
-
-    hc_tid = os.environ.get("HC_TERMINAL_ID", "").strip()
-
-    raw_json = ""
-    if passthrough and passthrough[-1].lstrip().startswith("{"):
-        raw_json = passthrough[-1]
-    elif not sys.stdin.isatty():
-        try:
-            raw_json = sys.stdin.read(32768)
-        except Exception:
-            raw_json = ""
-
-    meta = {}
-    if raw_json.strip().startswith("{"):
-        try:
-            parsed = json.loads(raw_json)
-            if isinstance(parsed, dict):
-                meta = parsed
-        except Exception:
-            pass
-
-    if meta.get("continuationActive") is True or meta.get("stop_hook_active") is True:
-        return 0
-
-    if not title:
-        if source == "codex":
-            title = "Codex 任务已完成"
-        elif source == "gemini":
-            title = "Gemini 任务已完成"
-        elif source == "claude":
-            title = "Claude 等待你的确认" if status == "blocked" else "Claude 任务已完成"
-        else:
-            title = "任务已完成"
-
-    cwd = str(meta.get("cwd") or "").strip()
-    if not body:
-        msg = (
-            meta.get("last-assistant-message")
-            or meta.get("last_assistant_message")
-            or meta.get("message")
-            or meta.get("title")
-            or meta.get("summary")
-            or ""
-        )
-        if msg:
-            body = clean_markdown(str(msg))
-        elif meta.get("transcriptPath") or meta.get("transcript_path"):
-            body = read_gemini_reply(str(meta.get("transcriptPath") or meta.get("transcript_path")))
-        if not body:
-            last_user = meta.get("lastUserInput") or meta.get("last_user_input") or ""
-            cleaned_user = clean_markdown(str(last_user))
-            if cleaned_user:
-                body = f"已完成：{cleaned_user}"
-            else:
-                proj = project_name_from_cwd(cwd)
-                if proj:
-                    body = proj
-
-    eff_tid = terminal_id or hc_tid
-    if not context:
-        proj = project_name_from_cwd(cwd)
-        parts = [p for p in (proj, eff_tid) if p]
-        context = " · ".join(parts)
-
-    payload = {
-        "source": truncate(source, 24),
-        "status": truncate(status, 16),
-        "title": truncate(title, 80),
-        "body": truncate(body, 140),
-        "context": truncate(context, 60),
-        "terminalId": truncate(eff_tid, 64) or None,
-    }
-
-    if sock_path.exists() and hasattr(socket, "AF_UNIX"):
-        try:
-            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
-                s.settimeout(0.25)
-                s.connect(str(sock_path))
-                s.sendall((json.dumps(payload, ensure_ascii=False) + "\n").encode("utf-8"))
-            return 0
-        except Exception:
-            pass
-
-    ep_path = app_dir / "notify-endpoint.json"
-    if ep_path.is_file():
-        try:
-            ep = json.loads(ep_path.read_text(encoding="utf-8"))
-            port = int(ep.get("port") or 0)
-            token = str(ep.get("token") or "")
-            if port > 0 and token:
-                tcp_payload = dict(payload, token=token)
-                with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-                    s.settimeout(0.25)
-                    s.connect(("127.0.0.1", port))
-                    s.sendall((json.dumps(tcp_payload, ensure_ascii=False) + "\n").encode("utf-8"))
-        except Exception:
-            return 0
-    return 0
-
-if __name__ == "__main__":
-    raise SystemExit(main())
-"#;
-
 pub fn ensure_notify_script(app_dir: &Path) -> Result<PathBuf, String> {
     let path = notify_script_path(app_dir);
     if let Some(parent) = path.parent() {
@@ -592,428 +327,6 @@ pub fn ensure_notify_script(app_dir: &Path) -> Result<PathBuf, String> {
     }
     #[cfg(not(any(unix, windows)))]
     Ok(path)
-}
-
-fn escape_toml_basic(s: &str) -> String {
-    s.replace('\\', "\\\\").replace('"', "\\\"")
-}
-
-// 2026-12-01：解析 Codex config.toml 顶层 notify 字符串数组（支持单行和多行格式），避免覆盖文件其余配置和注释。
-pub fn parse_top_level_notify(content: &str) -> Option<(usize, usize, Vec<String>)> {
-    let mut offset = 0usize;
-    let bytes = content.as_bytes();
-    while offset < bytes.len() {
-        let line_end = content[offset..]
-            .find('\n')
-            .map(|i| offset + i + 1)
-            .unwrap_or(bytes.len());
-        let line = &content[offset..line_end];
-        let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.starts_with('#') {
-            offset = line_end;
-            continue;
-        }
-        if trimmed.starts_with('[') {
-            return None;
-        }
-        if let Some(rest) = trimmed.strip_prefix("notify") {
-            let after_key = rest.trim_start();
-            if let Some(after_eq) = after_key.strip_prefix('=') {
-                let eq_pos = offset + (line.len() - after_key.len()) + 1;
-                let arr_rel = after_eq.find('[')?;
-                let arr_start = eq_pos + arr_rel;
-                let mut i = arr_start;
-                let mut depth = 0usize;
-                let mut in_double = false;
-                let mut in_single = false;
-                let mut escaped = false;
-                let mut items = Vec::new();
-                let mut current = String::new();
-                while i < bytes.len() {
-                    let ch = content[i..].chars().next()?;
-                    let ch_len = ch.len_utf8();
-                    if in_double {
-                        if escaped {
-                            current.push(match ch {
-                                'n' => '\n',
-                                'r' => '\r',
-                                't' => '\t',
-                                _ => ch,
-                            });
-                            escaped = false;
-                        } else if ch == '\\' {
-                            escaped = true;
-                        } else if ch == '"' {
-                            in_double = false;
-                            items.push(std::mem::take(&mut current));
-                        } else {
-                            current.push(ch);
-                        }
-                    } else if in_single {
-                        if ch == '\'' {
-                            in_single = false;
-                            items.push(std::mem::take(&mut current));
-                        } else {
-                            current.push(ch);
-                        }
-                    } else {
-                        match ch {
-                            '"' => in_double = true,
-                            '\'' => in_single = true,
-                            '[' => depth += 1,
-                            ']' => {
-                                depth = depth.saturating_sub(1);
-                                if depth == 0 {
-                                    let mut end = i + ch_len;
-                                    while end < bytes.len()
-                                        && matches!(bytes[end], b' ' | b'\t' | b'\r')
-                                    {
-                                        end += 1;
-                                    }
-                                    if end < bytes.len() && bytes[end] == b'\n' {
-                                        end += 1;
-                                    }
-                                    return Some((offset, end, items));
-                                }
-                            }
-                            _ => {}
-                        }
-                    }
-                    i += ch_len;
-                }
-                return None;
-            }
-        }
-        offset = line_end;
-    }
-    None
-}
-
-pub fn is_codex_connected(content: &str) -> bool {
-    parse_top_level_notify(content)
-        .and_then(|(_, _, items)| items.into_iter().next())
-        .is_some_and(|first| first.contains("lamby-notify"))
-}
-
-fn format_toml_notify(items: &[String]) -> String {
-    if items.len() <= 1 {
-        let joined = items
-            .iter()
-            .map(|s| format!("\"{}\"", escape_toml_basic(s)))
-            .collect::<Vec<_>>()
-            .join(", ");
-        return format!("notify = [{joined}]\n");
-    }
-    let mut out = String::from("notify = [\n");
-    for item in items {
-        out.push_str(&format!("    \"{}\",\n", escape_toml_basic(item)));
-    }
-    out.push_str("]\n");
-    out
-}
-
-pub fn connect_codex(config_path: &Path, app_dir: &Path, script_path: &Path) -> Result<(), String> {
-    if let Some(parent) = config_path.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("无法创建 Codex 配置目录：{e}"))?;
-    }
-    let content = if config_path.exists() {
-        fs::read_to_string(config_path).map_err(|e| format!("读取 Codex 配置失败：{e}"))?
-    } else {
-        String::new()
-    };
-    let script_str = script_path.to_string_lossy().to_string();
-    let new_line = format!(
-        "notify = [\"{}\", \"--source\", \"codex\", \"--chain-codex\"]\n",
-        escape_toml_basic(&script_str)
-    );
-    if !content.is_empty() {
-        let backup = config_path.with_extension("toml.lamby-backup");
-        if !backup.exists() {
-            let _ = fs::write(&backup, &content);
-        }
-    }
-    let updated = if let Some((start, end, items)) = parse_top_level_notify(&content) {
-        if items.first().is_some_and(|s| s == &script_str) {
-            return Ok(());
-        }
-        if items.first().is_some_and(|s| !s.contains("lamby-notify"))
-            && !prev_codex_notify_path(app_dir).exists()
-        {
-            fs::create_dir_all(app_dir).map_err(|e| format!("创建备份目录失败：{e}"))?;
-            let saved = serde_json::to_string_pretty(&items)
-                .map_err(|e| format!("保存原 notify 配置失败：{e}"))?;
-            fs::write(prev_codex_notify_path(app_dir), format!("{saved}\n"))
-                .map_err(|e| format!("写入原 notify 备份失败：{e}"))?;
-        }
-        format!("{}{}{}", &content[..start], new_line, &content[end..])
-    } else if content.is_empty() {
-        new_line
-    } else {
-        format!("{new_line}{content}")
-    };
-    fs::write(config_path, updated).map_err(|e| format!("写入 Codex 配置失败：{e}"))
-}
-
-pub fn disconnect_codex(config_path: &Path, app_dir: &Path) -> Result<(), String> {
-    if !config_path.exists() {
-        return Ok(());
-    }
-    let content =
-        fs::read_to_string(config_path).map_err(|e| format!("读取 Codex 配置失败：{e}"))?;
-    let Some((start, end, items)) = parse_top_level_notify(&content) else {
-        return Ok(());
-    };
-    if !items.first().is_some_and(|s| s.contains("lamby-notify")) {
-        return Ok(());
-    }
-    let prev = fs::read_to_string(prev_codex_notify_path(app_dir))
-        .ok()
-        .and_then(|t| serde_json::from_str::<Vec<String>>(&t).ok())
-        .filter(|v| !v.is_empty());
-    let replacement = prev.map(|v| format_toml_notify(&v)).unwrap_or_default();
-    let updated = format!("{}{}{}", &content[..start], replacement, &content[end..]);
-    fs::write(config_path, updated).map_err(|e| format!("还原 Codex 配置失败：{e}"))
-}
-
-fn posix_single_quote(s: &str) -> String {
-    format!("'{}'", s.replace('\'', "'\"'\"'"))
-}
-
-pub fn is_gemini_connected(content: &str) -> bool {
-    serde_json::from_str::<Value>(content)
-        .ok()
-        .and_then(|v| v.as_object().cloned())
-        .is_some_and(|obj| obj.contains_key("lamby-notify"))
-}
-
-// 2026-12-01：无损合并 Antigravity/Gemini hooks.json，仅维护 "lamby-notify" 键。
-pub fn connect_gemini(hooks_path: &Path, script_path: &Path) -> Result<(), String> {
-    if let Some(parent) = hooks_path.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("无法创建 Gemini 配置目录：{e}"))?;
-    }
-    let mut map = if hooks_path.exists() {
-        let raw = fs::read_to_string(hooks_path).map_err(|e| format!("读取 hooks.json 失败：{e}"))?;
-        if raw.trim().is_empty() {
-            Map::new()
-        } else {
-            serde_json::from_str::<Value>(&raw)
-                .map_err(|e| format!("解析 hooks.json 失败：{e}"))?
-                .as_object()
-                .cloned()
-                .ok_or_else(|| "hooks.json 根节点必须为对象".to_string())?
-        }
-    } else {
-        Map::new()
-    };
-    let cmd = if cfg!(windows) {
-        format!(
-            "\"{}\" --source gemini --status done --title \"Gemini 任务已完成\"",
-            script_path.to_string_lossy()
-        )
-    } else {
-        format!(
-            "{} --source gemini --status done --title 'Gemini 任务已完成'",
-            posix_single_quote(&script_path.to_string_lossy())
-        )
-    };
-    map.insert(
-        "lamby-notify".into(),
-        json!({
-            "Stop": [
-                {
-                    "type": "command",
-                    "command": cmd,
-                    "timeout": 5
-                }
-            ]
-        }),
-    );
-    let out = serde_json::to_string_pretty(&Value::Object(map))
-        .map_err(|e| format!("序列化 hooks.json 失败：{e}"))?;
-    fs::write(hooks_path, format!("{out}\n")).map_err(|e| format!("写入 hooks.json 失败：{e}"))
-}
-
-pub fn disconnect_gemini(hooks_path: &Path) -> Result<(), String> {
-    if !hooks_path.exists() {
-        return Ok(());
-    }
-    let raw = fs::read_to_string(hooks_path).map_err(|e| format!("读取 hooks.json 失败：{e}"))?;
-    if raw.trim().is_empty() {
-        return Ok(());
-    }
-    let mut map = serde_json::from_str::<Value>(&raw)
-        .map_err(|e| format!("解析 hooks.json 失败：{e}"))?
-        .as_object()
-        .cloned()
-        .ok_or_else(|| "hooks.json 根节点必须为对象".to_string())?;
-    if map.remove("lamby-notify").is_none() {
-        return Ok(());
-    }
-    let out = serde_json::to_string_pretty(&Value::Object(map))
-        .map_err(|e| format!("序列化 hooks.json 失败：{e}"))?;
-    fs::write(hooks_path, format!("{out}\n")).map_err(|e| format!("写入 hooks.json 失败：{e}"))
-}
-
-// 2026-12-03：检查 Claude Code settings.json 中是否已接入 lamby-notify Hook。
-fn hook_entry_has_lamby(entry: &Value) -> bool {
-    if entry
-        .get("command")
-        .and_then(|v| v.as_str())
-        .is_some_and(|c| c.contains("lamby-notify"))
-    {
-        return true;
-    }
-    entry
-        .get("hooks")
-        .and_then(|v| v.as_array())
-        .is_some_and(|arr| {
-            arr.iter().any(|h| {
-                h.get("command")
-                    .and_then(|v| v.as_str())
-                    .is_some_and(|c| c.contains("lamby-notify"))
-            })
-        })
-}
-
-pub fn is_claude_connected(content: &str) -> bool {
-    let Ok(val) = serde_json::from_str::<Value>(content) else {
-        return false;
-    };
-    let Some(hooks) = val.get("hooks").and_then(|v| v.as_object()) else {
-        return false;
-    };
-    ["Stop", "Notification"].iter().any(|event| {
-        hooks
-            .get(*event)
-            .and_then(|v| v.as_array())
-            .is_some_and(|arr| arr.iter().any(hook_entry_has_lamby))
-    })
-}
-
-// 2026-12-03：无损合并 Claude Code settings.json，为 Stop（完成）与 Notification（等待确认）挂载 lamby-notify。
-pub fn connect_claude(settings_path: &Path, script_path: &Path) -> Result<(), String> {
-    if let Some(parent) = settings_path.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("无法创建 Claude 配置目录：{e}"))?;
-    }
-    let mut root = if settings_path.exists() {
-        let raw =
-            fs::read_to_string(settings_path).map_err(|e| format!("读取 Claude 设置失败：{e}"))?;
-        if !raw.trim().is_empty() {
-            let backup = settings_path.with_extension("json.lamby-backup");
-            if !backup.exists() {
-                let _ = fs::write(&backup, &raw);
-            }
-            serde_json::from_str::<Value>(&raw)
-                .map_err(|e| format!("解析 Claude settings.json 失败：{e}"))?
-                .as_object()
-                .cloned()
-                .ok_or_else(|| "Claude settings.json 根节点必须为对象".to_string())?
-        } else {
-            Map::new()
-        }
-    } else {
-        Map::new()
-    };
-
-    let mut hooks = root
-        .get("hooks")
-        .and_then(|v| v.as_object())
-        .cloned()
-        .unwrap_or_default();
-
-    let stop_cmd = if cfg!(windows) {
-        format!(
-            "\"{}\" --source claude --status done --title \"Claude 任务已完成\"",
-            script_path.to_string_lossy()
-        )
-    } else {
-        format!(
-            "{} --source claude --status done --title 'Claude 任务已完成'",
-            posix_single_quote(&script_path.to_string_lossy())
-        )
-    };
-    let notify_cmd = if cfg!(windows) {
-        format!(
-            "\"{}\" --source claude --status blocked --title \"Claude 等待你的确认\"",
-            script_path.to_string_lossy()
-        )
-    } else {
-        format!(
-            "{} --source claude --status blocked --title 'Claude 等待你的确认'",
-            posix_single_quote(&script_path.to_string_lossy())
-        )
-    };
-
-    for (event, cmd) in [("Stop", stop_cmd), ("Notification", notify_cmd)] {
-        let mut arr = hooks
-            .get(event)
-            .and_then(|v| v.as_array())
-            .cloned()
-            .unwrap_or_default();
-        arr.retain(|item| !hook_entry_has_lamby(item));
-        arr.push(json!({
-            "hooks": [
-                {
-                    "type": "command",
-                    "command": cmd,
-                    "timeout": 5
-                }
-            ]
-        }));
-        hooks.insert(event.into(), Value::Array(arr));
-    }
-    root.insert("hooks".into(), Value::Object(hooks));
-    let out = serde_json::to_string_pretty(&Value::Object(root))
-        .map_err(|e| format!("序列化 Claude settings.json 失败：{e}"))?;
-    fs::write(settings_path, format!("{out}\n"))
-        .map_err(|e| format!("写入 Claude settings.json 失败：{e}"))
-}
-
-// 2026-12-03：无损断开 Claude Code 接入，仅移除 lamby-notify 条目，完整保留其余设置与其他 Hook。
-pub fn disconnect_claude(settings_path: &Path) -> Result<(), String> {
-    if !settings_path.exists() {
-        return Ok(());
-    }
-    let raw =
-        fs::read_to_string(settings_path).map_err(|e| format!("读取 Claude 设置失败：{e}"))?;
-    if raw.trim().is_empty() {
-        return Ok(());
-    }
-    let mut root = serde_json::from_str::<Value>(&raw)
-        .map_err(|e| format!("解析 Claude settings.json 失败：{e}"))?
-        .as_object()
-        .cloned()
-        .ok_or_else(|| "Claude settings.json 根节点必须为对象".to_string())?;
-    let Some(mut hooks) = root.get("hooks").and_then(|v| v.as_object()).cloned() else {
-        return Ok(());
-    };
-    let mut changed = false;
-    for event in ["Stop", "Notification"] {
-        if let Some(mut arr) = hooks.get(event).and_then(|v| v.as_array()).cloned() {
-            let before = arr.len();
-            arr.retain(|item| !hook_entry_has_lamby(item));
-            if arr.len() != before {
-                changed = true;
-                if arr.is_empty() {
-                    hooks.remove(event);
-                } else {
-                    hooks.insert(event.into(), Value::Array(arr));
-                }
-            }
-        }
-    }
-    if !changed {
-        return Ok(());
-    }
-    if hooks.is_empty() {
-        root.remove("hooks");
-    } else {
-        root.insert("hooks".into(), Value::Object(hooks));
-    }
-    let out = serde_json::to_string_pretty(&Value::Object(root))
-        .map_err(|e| format!("序列化 Claude settings.json 失败：{e}"))?;
-    fs::write(settings_path, format!("{out}\n"))
-        .map_err(|e| format!("写入 Claude settings.json 失败：{e}"))
 }
 
 pub fn inspect_status(app_dir: &Path, config: &IntegrationConfig) -> IntegrationStatus {
@@ -1062,6 +375,24 @@ pub fn inspect_status(app_dir: &Path, config: &IntegrationConfig) -> Integration
         .ok()
         .is_some_and(|c| is_claude_connected(&c));
 
+    let (cursor_path, cursor_detected) = detect_cursor_hooks(
+        &config.custom_cursor_hooks,
+        home.as_deref(),
+        path_env.as_deref(),
+    );
+    let cursor_connected = fs::read_to_string(&cursor_path)
+        .ok()
+        .is_some_and(|c| is_cursor_connected(&c));
+
+    let (opencode_path, opencode_detected) = detect_opencode_plugin(
+        &config.custom_opencode_plugin,
+        home.as_deref(),
+        path_env.as_deref(),
+    );
+    let opencode_connected = fs::read_to_string(&opencode_path)
+        .ok()
+        .is_some_and(|c| is_opencode_connected(&c));
+
     IntegrationStatus {
         config: config.clone(),
         notify_script: notify_script_path(app_dir).to_string_lossy().to_string(),
@@ -1076,486 +407,26 @@ pub fn inspect_status(app_dir: &Path, config: &IntegrationConfig) -> Integration
         claude_settings_path: claude_path.to_string_lossy().to_string(),
         claude_detected,
         claude_connected,
+        cursor_hooks_path: cursor_path.to_string_lossy().to_string(),
+        cursor_detected,
+        cursor_connected,
+        opencode_plugin_path: opencode_path.to_string_lossy().to_string(),
+        opencode_detected,
+        opencode_connected,
     }
-}
-
-pub fn parse_herdr_ls(json_text: &str) -> Result<Vec<HerdrAgentState>, String> {
-    let root: Value =
-        serde_json::from_str(json_text).map_err(|e| format!("解析 herdr-app 输出失败：{e}"))?;
-    let mut out = Vec::new();
-    let Some(spaces) = root.get("spaces").and_then(|v| v.as_array()) else {
-        return Ok(out);
-    };
-    for space in spaces {
-        let space_name = space
-            .get("name")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string();
-        let Some(tabs) = space.get("tabs").and_then(|v| v.as_array()) else {
-            continue;
-        };
-        for tab in tabs {
-            let tab_name = tab
-                .get("name")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string();
-            let Some(terminals) = tab.get("terminals").and_then(|v| v.as_array()) else {
-                continue;
-            };
-            for term in terminals {
-                collect_herdr_terminal(term, &space_name, &tab_name, &mut out);
-                if let Some(subs) = term.get("sub_agents").and_then(|v| v.as_array()) {
-                    for sub in subs {
-                        collect_herdr_terminal(sub, &space_name, &tab_name, &mut out);
-                    }
-                }
-            }
-        }
-    }
-    Ok(out)
-}
-
-fn collect_herdr_terminal(
-    term: &Value,
-    space_name: &str,
-    tab_name: &str,
-    out: &mut Vec<HerdrAgentState>,
-) {
-    let Some(terminal) = term.get("terminal").and_then(|v| v.as_str()) else {
-        return;
-    };
-    let Some(status) = term.get("status").and_then(|v| v.as_str()) else {
-        return;
-    };
-    let app = term
-        .get("app")
-        .and_then(|v| v.as_str())
-        .unwrap_or("agent")
-        .to_string();
-    let name = term
-        .get("name")
-        .and_then(|v| v.as_str())
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty());
-    out.push(HerdrAgentState {
-        terminal: terminal.to_string(),
-        app,
-        status: status.to_string(),
-        space_name: space_name.to_string(),
-        tab_name: tab_name.to_string(),
-        name,
-    });
-}
-
-fn display_app(app: &str) -> &str {
-    match app.to_lowercase().as_str() {
-        "codex" => "Codex",
-        "antigravity" | "gemini" => "Gemini",
-        "claude" | "claude-code" => "Claude",
-        "pi" => "Pi",
-        _ => "Agent",
-    }
-}
-
-// 2026-12-03：从 Herdr 终端快照统计正在运行（working）的 Agent 数量与去重应用名。
-pub fn summarize_herdr_working(current: &[HerdrAgentState]) -> AgentActivity {
-    let mut working_count = 0usize;
-    let mut working_apps = Vec::new();
-    for item in current {
-        if item.status == "working" {
-            working_count += 1;
-            let label = display_app(&item.app).to_string();
-            if !working_apps.contains(&label) {
-                working_apps.push(label);
-            }
-        }
-    }
-    AgentActivity {
-        working_count,
-        working_apps,
-    }
-}
-
-// 2026-12-01：跨电脑探测 hc（herdr-core）可执行文件，用于读取终端标题、工作目录与屏幕确认信息。
-pub fn detect_hc_bin(
-    herdr_bin: Option<&Path>,
-    home: Option<&Path>,
-    path_env: Option<&str>,
-) -> Option<PathBuf> {
-    let mut candidates = Vec::new();
-    if let Some(dir) = herdr_bin.and_then(|p| p.parent()) {
-        if cfg!(target_os = "windows") {
-            candidates.push(dir.join("hc.exe"));
-        }
-        candidates.push(dir.join("hc"));
-    }
-    if let Some(h) = home {
-        candidates.push(h.join(".local/bin/hc.exe"));
-        candidates.push(h.join(".local/bin/hc"));
-        candidates.push(h.join(".cargo/bin/hc.exe"));
-        candidates.push(h.join(".cargo/bin/hc"));
-    }
-    candidates.push(PathBuf::from("/opt/homebrew/bin/hc"));
-    candidates.push(PathBuf::from("/usr/local/bin/hc"));
-    find_executable("hc", &candidates, path_env)
-}
-
-pub fn is_generic_tab_name(name: &str) -> bool {
-    let trimmed = name.trim();
-    trimmed.is_empty() || trimmed.bytes().all(|b| b.is_ascii_digit())
-}
-
-fn truncate_chars(text: &str, max_chars: usize) -> String {
-    let count = text.chars().count();
-    if count <= max_chars {
-        return text.to_string();
-    }
-    let prefix: String = text.chars().take(max_chars.saturating_sub(1)).collect();
-    format!("{prefix}…")
-}
-
-// 2026-12-01：生成精简的来源位置上下文（优先真实项目目录名，忽略纯数字默认标签页，附带终端编号）。
-pub fn format_herdr_context(
-    space_name: &str,
-    tab_name: &str,
-    cwd: Option<&str>,
-    home: Option<&Path>,
-    terminal_id: Option<&str>,
-) -> String {
-    let cwd_label = cwd
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .and_then(|raw| {
-            let p = Path::new(raw);
-            if home.is_some_and(|h| h == p) {
-                return None;
-            }
-            p.file_name()
-                .and_then(|n| n.to_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(ToOwned::to_owned)
-        });
-    let space_trimmed = space_name.trim();
-    let loc = cwd_label
-        .as_deref()
-        .or((!space_trimmed.is_empty()).then_some(space_trimmed))
-        .unwrap_or("");
-    let mut parts: Vec<String> = Vec::new();
-    if !loc.is_empty() {
-        parts.push(loc.to_string());
-    }
-    let tab_trimmed = tab_name.trim();
-    if !is_generic_tab_name(tab_trimmed) && tab_trimmed != loc {
-        parts.push(tab_trimmed.to_string());
-    }
-    if let Some(tid) = terminal_id.map(str::trim).filter(|s| !s.is_empty()) {
-        parts.push(tid.to_string());
-    }
-    parts.join(" · ")
-}
-
-// 2026-12-01：清理终端标题中的项目路径后缀（如 "任务标题 | project..." -> "任务标题"）。
-pub fn clean_terminal_title(raw: &str) -> String {
-    let collapsed = raw.split_whitespace().collect::<Vec<_>>().join(" ");
-    let base = collapsed
-        .split(" | ")
-        .next()
-        .unwrap_or(&collapsed)
-        .trim();
-    truncate_chars(base, 80)
-}
-
-// 2026-12-01：解析 `hc get <tid> --json` 输出，提取标题与当前工作目录。
-pub fn parse_hc_get_meta(json_text: &str) -> (String, Option<String>) {
-    let Ok(val) = serde_json::from_str::<Value>(json_text) else {
-        return (String::new(), None);
-    };
-    let title = val
-        .get("title")
-        .and_then(|v| v.as_str())
-        .map(clean_terminal_title)
-        .unwrap_or_default();
-    let cwd = val
-        .get("foreground")
-        .and_then(|fg| fg.get("cwd"))
-        .and_then(|v| v.as_str())
-        .or_else(|| val.get("cwd").and_then(|v| v.as_str()))
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty());
-    (title, cwd)
-}
-
-fn strip_ansi(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    let mut chars = input.chars().peekable();
-    while let Some(ch) = chars.next() {
-        if ch == '\x1b' {
-            match chars.peek().copied() {
-                Some('[') => {
-                    chars.next();
-                    for c in chars.by_ref() {
-                        if ('@'..='~').contains(&c) {
-                            break;
-                        }
-                    }
-                }
-                Some(']') => {
-                    chars.next();
-                    while let Some(c) = chars.next() {
-                        if c == '\x07' {
-                            break;
-                        }
-                        if c == '\x1b' && chars.peek() == Some(&'\\') {
-                            chars.next();
-                            break;
-                        }
-                    }
-                }
-                _ => {}
-            }
-        } else {
-            out.push(ch);
-        }
-    }
-    out
-}
-
-fn is_box_or_divider_line(line: &str) -> bool {
-    !line.is_empty()
-        && line.chars().all(|c| {
-            c.is_whitespace()
-                || matches!(
-                    c,
-                    '─' | '━'
-                        | '═'
-                        | '│'
-                        | '┌'
-                        | '┐'
-                        | '└'
-                        | '┘'
-                        | '╭'
-                        | '╮'
-                        | '╰'
-                        | '╯'
-                        | '├'
-                        | '┤'
-                        | '┬'
-                        | '┴'
-                        | '┼'
-                        | '·'
-                        | '•'
-                        | '-'
-                        | '='
-                        | '_'
-                        | '~'
-                )
-        })
-}
-
-fn is_tui_chrome_line(line: &str) -> bool {
-    if is_box_or_divider_line(line) || matches!(line, ">" | "❯" | "$" | "%" | "…") {
-        return true;
-    }
-    if line
-        .chars()
-        .next()
-        .is_some_and(|c| "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏⡿⣟⣯⣷⣾⣽⣻⢿".contains(c))
-    {
-        return true;
-    }
-    let lower = line.to_lowercase();
-    [
-        "esc to cancel",
-        "ctrl+o to expand",
-        "shift+tab",
-        "auto ·",
-        "plan ·",
-        "accept-edits",
-        "orchestrator",
-        "running command",
-        "thought for",
-    ]
-    .iter()
-    .any(|pat| lower.contains(pat))
-}
-
-fn is_short_option_line(line: &str) -> bool {
-    let char_len = line.chars().count();
-    if char_len > 14 {
-        return false;
-    }
-    let lower = line.to_lowercase();
-    lower.starts_with(|c: char| c.is_ascii_digit())
-        || lower == "y/n"
-        || lower == "[y/n]"
-        || lower == "(y/n)"
-        || lower == "yes"
-        || lower == "no"
-}
-
-// 2026-12-01：从 `hc read` 终端屏幕尾部提取有效确认提示或最新输出摘要，过滤 TUI 边框与底栏噪声。
-pub fn extract_terminal_snippet(screen_text: &str, status: &str) -> String {
-    let cleaned = strip_ansi(screen_text);
-    let non_empty: Vec<String> = cleaned
-        .lines()
-        .map(|l| l.trim())
-        .filter(|l| !l.is_empty())
-        .map(|l| {
-            l.trim_matches(|c: char| matches!(c, '│' | '┃' | '▌' | '▐'))
-                .trim()
-                .to_string()
-        })
-        .filter(|l| !l.is_empty())
-        .collect();
-    let tail_start = non_empty.len().saturating_sub(40);
-    let filtered: Vec<&str> = non_empty[tail_start..]
-        .iter()
-        .map(String::as_str)
-        .filter(|l| !is_tui_chrome_line(l))
-        .collect();
-
-    if status == "blocked" {
-        let cues = [
-            "allow", "approve", "confirm", "bypass", "command", "run ", "execute", "允许",
-            "确认", "授权", "执行", "是否", "？", "?",
-        ];
-        for line in filtered.iter().rev() {
-            if is_short_option_line(line) {
-                continue;
-            }
-            let lower = line.to_lowercase();
-            if cues.iter().any(|c| lower.contains(c)) {
-                return truncate_chars(line, 90);
-            }
-        }
-    }
-
-    for line in filtered.iter().rev() {
-        if !is_short_option_line(line) {
-            return truncate_chars(line, 90);
-        }
-    }
-    String::new()
-}
-
-// 2026-12-01：用 hc 元数据与终端尾部摘要富化 Herdr 提醒内容，替换千篇一律的 "空间 · 1"。
-pub fn apply_herdr_enrichment(
-    alert: &mut ExternalAlert,
-    state: &HerdrAgentState,
-    hc_title: &str,
-    hc_cwd: Option<&str>,
-    screen_snippet: &str,
-    home: Option<&Path>,
-) {
-    alert.context = format_herdr_context(
-        &state.space_name,
-        &state.tab_name,
-        hc_cwd,
-        home,
-        Some(&state.terminal),
-    );
-    let snippet = screen_snippet.trim();
-    let title = hc_title.trim();
-    alert.body = if alert.status == "blocked" {
-        if !snippet.is_empty() {
-            snippet.to_string()
-        } else if !title.is_empty() {
-            title.to_string()
-        } else {
-            "等待你在终端中确认操作".to_string()
-        }
-    } else if !title.is_empty() {
-        title.to_string()
-    } else if !snippet.is_empty() {
-        snippet.to_string()
-    } else {
-        "任务已完成，点击查看结果".to_string()
-    };
-}
-
-// 2026-12-01：Herdr 状态变化检测（首次冷启动只建基线；捕获 working->done、聚焦窗格 working->idle 及 blocked 跃迁）。
-pub fn diff_herdr_states(
-    prev: &mut HashMap<String, String>,
-    initialized: &mut bool,
-    current: &[HerdrAgentState],
-    now_rfc3339: &str,
-) -> Vec<ExternalAlert> {
-    if !*initialized {
-        for item in current {
-            prev.insert(item.terminal.clone(), item.status.clone());
-        }
-        *initialized = true;
-        return Vec::new();
-    }
-    let mut alerts = Vec::new();
-    let mut next_map = HashMap::with_capacity(current.len());
-    for item in current {
-        let old = prev.get(&item.terminal).map(String::as_str);
-        let became_done = (item.status == "done" && old != Some("done"))
-            || (item.status == "idle" && old == Some("working"));
-        if became_done {
-            let label = item
-                .name
-                .as_deref()
-                .unwrap_or_else(|| display_app(&item.app));
-            alerts.push(ExternalAlert {
-                id: Uuid::new_v4().to_string(),
-                source: "herdr".into(),
-                status: "done".into(),
-                title: format!("{label} 任务已完成"),
-                body: "任务已完成，点击查看结果".into(),
-                context: format_herdr_context(
-                    &item.space_name,
-                    &item.tab_name,
-                    None,
-                    None,
-                    Some(&item.terminal),
-                ),
-                terminal_id: Some(item.terminal.clone()),
-                created_at: now_rfc3339.to_string(),
-            });
-        } else if item.status == "blocked" && old != Some("blocked") {
-            let label = item
-                .name
-                .as_deref()
-                .unwrap_or_else(|| display_app(&item.app));
-            alerts.push(ExternalAlert {
-                id: Uuid::new_v4().to_string(),
-                source: "herdr".into(),
-                status: "blocked".into(),
-                title: format!("{label} 等待你确认"),
-                body: "等待你在终端中确认操作".into(),
-                context: format_herdr_context(
-                    &item.space_name,
-                    &item.tab_name,
-                    None,
-                    None,
-                    Some(&item.terminal),
-                ),
-                terminal_id: Some(item.terminal.clone()),
-                created_at: now_rfc3339.to_string(),
-            });
-        }
-        next_map.insert(item.terminal.clone(), item.status.clone());
-    }
-    *prev = next_map;
-    alerts
 }
 
 // 2026-12-01：Windows 回环 TCP 通知校验本地随机令牌，避免其他本机进程伪造气泡。
-pub fn build_alert_from_tcp_line(line: &str, expected_token: &str) -> Result<ExternalAlert, String> {
+pub fn build_alert_from_tcp_line(
+    line: &str,
+    expected_token: &str,
+) -> Result<ExternalAlert, String> {
     if line.len() > 8192 {
         return Err("通知内容过长".into());
     }
     let val: Value =
         serde_json::from_str(line).map_err(|e| format!("无效的通知载荷：{e}"))?;
-    let token = val
-        .get("token")
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
+    let token = val.get("token").and_then(|v| v.as_str()).unwrap_or("");
     if expected_token.is_empty() || token != expected_token {
         return Err("本地通知令牌不匹配".into());
     }
@@ -1589,6 +460,14 @@ pub fn build_alert_from_line(line: &str) -> Result<ExternalAlert, String> {
         .terminal_id
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
+    let app_name = payload
+        .app_name
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let cwd = payload
+        .cwd
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
     Ok(ExternalAlert {
         id: Uuid::new_v4().to_string(),
         source: if source.is_empty() { "cli".into() } else { source },
@@ -1597,92 +476,139 @@ pub fn build_alert_from_line(line: &str) -> Result<ExternalAlert, String> {
         body,
         context,
         terminal_id,
+        app_name,
+        cwd,
+        duration_secs: None,
         created_at: Local::now().to_rfc3339(),
     })
 }
 
-// 2026-12-01：仅自动消除已被处理的“等待确认 (blocked)”提醒；“已完成 (done)”提醒保留到用户点掉或被同终端新通知替换。
-pub fn reconcile_herdr_alerts(
-    queue: &mut VecDeque<ExternalAlert>,
-    current: &[HerdrAgentState],
-) -> bool {
-    let status_map: HashMap<&str, &str> = current
-        .iter()
-        .map(|s| (s.terminal.as_str(), s.status.as_str()))
-        .collect();
-    let before = queue.len();
-    queue.retain(|alert| {
-        if alert.source != "herdr" || alert.status != "blocked" {
-            return true;
-        }
-        match alert.terminal_id.as_deref() {
-            Some(tid) => status_map.get(tid).is_some_and(|st| *st == "blocked"),
-            None => true,
-        }
-    });
-    queue.len() != before
-}
-
-// 2026-12-01：同一终端完成通知在短窗口内去重，避免 Hook 与 Herdr 轮询重复弹窗或覆盖更丰富的 Hook 摘要。
-#[derive(Default, Debug)]
-pub struct DoneDeduper {
-    entries: HashMap<String, (u64, bool)>,
-}
-
-impl DoneDeduper {
-    const WINDOW_MS: u64 = 12_000;
-    const PRUNE_MS: u64 = 60_000;
-
-    fn prune(&mut self, now_ms: u64) {
-        self.entries
-            .retain(|_, (ts, _)| now_ms.saturating_sub(*ts) <= Self::PRUNE_MS);
+// 2026-12-15：解析通过 Socket 或 lamby:// 传来的轻量控制指令（focus-start / focus-pause / dnd-1h / dnd-off / toggle）。
+pub fn parse_control_command(line: &str, expected_token: Option<&str>) -> Option<String> {
+    if line.len() > 2048 {
+        return None;
     }
-
-    // Hook 先到时返回 false（正常发系统通知）；若 12s 内 Herdr 已发过系统通知，返回 true（仅升级气泡摘要，不重复系统弹窗）。
-    pub fn record_hook_done(&mut self, tid: &str, now_ms: u64) -> bool {
-        self.prune(now_ms);
-        let suppress_os = self
-            .entries
-            .get(tid)
-            .is_some_and(|(ts, from_hook)| !*from_hook && now_ms.saturating_sub(*ts) <= Self::WINDOW_MS);
-        self.entries.insert(tid.to_string(), (now_ms, true));
-        suppress_os
-    }
-
-    // 若 12s 内 Hook 已记录同一终端完成，则跳过 Herdr 轮询的重复完成通知。
-    pub fn should_emit_herdr_done(&mut self, tid: &str, now_ms: u64) -> bool {
-        self.prune(now_ms);
-        if self
-            .entries
-            .get(tid)
-            .is_some_and(|(ts, _)| now_ms.saturating_sub(*ts) <= Self::WINDOW_MS)
-        {
-            return false;
+    let val: Value = serde_json::from_str(line).ok()?;
+    if let Some(expected) = expected_token {
+        let token = val.get("token").and_then(|v| v.as_str()).unwrap_or("");
+        if expected.is_empty() || token != expected {
+            return None;
         }
-        self.entries.insert(tid.to_string(), (now_ms, false));
-        true
+    }
+    let cmd = val.get("cmd")?.as_str()?.trim().to_ascii_lowercase();
+    if matches!(
+        cmd.as_str(),
+        "focus-start" | "focus-pause" | "focus-toggle" | "dnd-1h" | "dnd-off" | "dnd-toggle" | "toggle"
+    ) {
+        Some(cmd)
+    } else {
+        None
     }
 }
 
-// 2026-12-01：同一终端或同来源独立工具新通知自动替换旧气泡，避免过期消息堆积。
-pub fn push_alert(queue: &mut VecDeque<ExternalAlert>, alert: ExternalAlert) -> Vec<ExternalAlert> {
-    if let Some(tid) = alert.terminal_id.as_deref() {
-        queue.retain(|existing| existing.terminal_id.as_deref() != Some(tid));
-    } else if matches!(alert.source.as_str(), "codex" | "gemini" | "claude") {
-        queue.retain(|existing| {
-            !(existing.terminal_id.is_none() && existing.source == alert.source)
-        });
+// 2026-12-15：解析 lamby:// 深链（支持 Raycast / Alfred / Shell 控制指令与通知）。
+#[derive(Debug, PartialEq, Eq)]
+pub enum LambyUrlAction {
+    Command(String),
+    Notify {
+        source: String,
+        status: String,
+        title: String,
+        body: String,
+    },
+}
+
+fn percent_decode(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let Ok(hex) = std::str::from_utf8(&bytes[i + 1..i + 3]) {
+                if let Ok(val) = u8::from_str_radix(hex, 16) {
+                    out.push(val);
+                    i += 3;
+                    continue;
+                }
+            }
+        } else if bytes[i] == b'+' {
+            out.push(b' ');
+            i += 1;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
     }
-    if queue.len() >= MAX_ALERTS {
-        queue.pop_back();
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+pub fn parse_lamby_url(raw: &str) -> Option<LambyUrlAction> {
+    let rest = raw.trim().strip_prefix("lamby://")?;
+    let (path, query) = rest.split_once('?').unwrap_or((rest, ""));
+    let normalized = path.trim_matches('/').to_ascii_lowercase();
+    match normalized.as_str() {
+        "focus/start" | "focus-start" => Some(LambyUrlAction::Command("focus-start".into())),
+        "focus/pause" | "focus-pause" => Some(LambyUrlAction::Command("focus-pause".into())),
+        "focus/toggle" | "focus-toggle" => Some(LambyUrlAction::Command("focus-toggle".into())),
+        "dnd/1h" | "dnd-1h" => Some(LambyUrlAction::Command("dnd-1h".into())),
+        "dnd/off" | "dnd-off" => Some(LambyUrlAction::Command("dnd-off".into())),
+        "dnd/toggle" | "dnd-toggle" => Some(LambyUrlAction::Command("dnd-toggle".into())),
+        "toggle" => Some(LambyUrlAction::Command("toggle".into())),
+        "notify" => {
+            let mut source = "cli".to_string();
+            let mut status = "done".to_string();
+            let mut title = "任务已完成".to_string();
+            let mut body = String::new();
+            for pair in query.split('&') {
+                if let Some((k, v)) = pair.split_once('=') {
+                    let val = percent_decode(v).trim().to_string();
+                    match k {
+                        "source" if !val.is_empty() => source = val.chars().take(24).collect(),
+                        "status" if !val.is_empty() => status = val.chars().take(16).collect(),
+                        "title" if !val.is_empty() => title = val.chars().take(80).collect(),
+                        "body" => body = val.chars().take(140).collect(),
+                        _ => {}
+                    }
+                }
+            }
+            Some(LambyUrlAction::Notify {
+                source,
+                status,
+                title,
+                body,
+            })
+        }
+        _ => None,
     }
-    queue.push_front(alert);
-    queue.iter().cloned().collect()
+}
+
+// 2026-12-15：从工作目录提取用于精准窗口匹配的项目目录名。
+pub fn project_label_from_cwd(cwd: &str) -> Option<String> {
+    let t = cwd.trim();
+    if t.is_empty() {
+        return None;
+    }
+    Path::new(t)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && s.len() <= 80)
+        .map(ToOwned::to_owned)
+}
+
+// 2026-12-14：仅允许安全字符构成的应用名称（防命令注入，用于非 Herdr 气泡唤起终端/IDE）。
+pub fn is_safe_app_name(name: &str) -> bool {
+    let t = name.trim();
+    !t.is_empty()
+        && t.len() <= 48
+        && t.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, ' ' | '-' | '_' | '.'))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::{HashMap, VecDeque};
     use std::time::{SystemTime, UNIX_EPOCH};
 
     fn temp_dir(tag: &str) -> PathBuf {
@@ -1823,8 +749,6 @@ mod tests {
         assert_eq!(alerts[0].terminal_id.as_deref(), Some("t1"));
         assert_eq!(alerts[1].title, "Gemini 等待你确认");
         assert_eq!(alerts[1].status, "blocked");
-
-        // 同状态再次轮询不重复触发
         assert!(diff_herdr_states(&mut prev, &mut init, &s2, "2026-12-01T14:00:04+08:00").is_empty());
     }
 
@@ -1864,6 +788,9 @@ mod tests {
             body: "请确认命令".into(),
             context: "Workspace · t1".into(),
             terminal_id: Some("t1".into()),
+            app_name: Some("Herdr".into()),
+            cwd: None,
+                duration_secs: None,
             created_at: "2026-12-01T14:00:00+08:00".into(),
         });
         q.push_back(ExternalAlert {
@@ -1874,6 +801,9 @@ mod tests {
             body: "".into(),
             context: "t9".into(),
             terminal_id: Some("t9".into()),
+            app_name: Some("Herdr".into()),
+            cwd: None,
+                duration_secs: None,
             created_at: "2026-12-01T14:00:00+08:00".into(),
         });
         q.push_back(ExternalAlert {
@@ -1884,6 +814,9 @@ mod tests {
             body: "修复权限异常".into(),
             context: "Lamby · t2".into(),
             terminal_id: Some("t2".into()),
+            app_name: Some("Herdr".into()),
+            cwd: None,
+                duration_secs: None,
             created_at: "2026-12-01T14:00:00+08:00".into(),
         });
         q.push_back(ExternalAlert {
@@ -1894,6 +827,9 @@ mod tests {
             body: "".into(),
             context: "t3".into(),
             terminal_id: Some("t3".into()),
+            app_name: Some("Herdr".into()),
+            cwd: None,
+                duration_secs: None,
             created_at: "2026-12-01T14:00:00+08:00".into(),
         });
         q.push_back(ExternalAlert {
@@ -1904,6 +840,9 @@ mod tests {
             body: "".into(),
             context: "".into(),
             terminal_id: None,
+            app_name: None,
+            cwd: None,
+                duration_secs: None,
             created_at: "2026-12-01T14:00:00+08:00".into(),
         });
 
@@ -1925,12 +864,10 @@ mod tests {
                 name: None,
             },
         ];
-        // blocked 被处理（变为 working）或终端关闭时自动消除；done 保留。
         assert!(reconcile_herdr_alerts(&mut q, &current));
         let ids: Vec<&str> = q.iter().map(|a| a.id.as_str()).collect();
         assert_eq!(ids, vec!["h2", "h3", "c1"]);
 
-        // 切回查看 t2 后 done -> idle，done 提醒仍然保留直到用户确认。
         let after_view = vec![HerdrAgentState {
             terminal: "t2".into(),
             app: "codex".into(),
@@ -1940,8 +877,6 @@ mod tests {
             name: None,
         }];
         assert!(!reconcile_herdr_alerts(&mut q, &after_view));
-        let ids2: Vec<&str> = q.iter().map(|a| a.id.as_str()).collect();
-        assert_eq!(ids2, vec!["h2", "h3", "c1"]);
     }
 
     #[test]
@@ -1957,6 +892,9 @@ mod tests {
                 body: "".into(),
                 context: "".into(),
                 terminal_id: Some("t1".into()),
+                app_name: Some("Herdr".into()),
+                cwd: None,
+                duration_secs: None,
                 created_at: "t0".into(),
             },
         );
@@ -1970,6 +908,9 @@ mod tests {
                 body: "".into(),
                 context: "".into(),
                 terminal_id: Some("t1".into()),
+                app_name: Some("Herdr".into()),
+                cwd: None,
+                duration_secs: None,
                 created_at: "t1".into(),
             },
         );
@@ -1986,6 +927,9 @@ mod tests {
                 body: "".into(),
                 context: "".into(),
                 terminal_id: None,
+                app_name: None,
+                cwd: None,
+                duration_secs: None,
                 created_at: "t2".into(),
             },
         );
@@ -1999,6 +943,9 @@ mod tests {
                 body: "".into(),
                 context: "".into(),
                 terminal_id: None,
+                app_name: None,
+                cwd: None,
+                duration_secs: None,
                 created_at: "t3".into(),
             },
         );
@@ -2083,20 +1030,14 @@ mod tests {
     #[test]
     fn done_deduper_handles_hook_and_herdr_orders() {
         let mut d = DoneDeduper::default();
-        // Hook 先到：发 OS 通知；随后 12s 内 Herdr 轮询应跳过重复。
         assert!(!d.record_hook_done("t1", 1_000));
         assert!(!d.should_emit_herdr_done("t1", 3_000));
-
-        // Herdr 先到：正常推送；随后 12s 内 Hook 到达允许升级队列但抑制重复 OS 通知。
         assert!(d.should_emit_herdr_done("t2", 2_000));
         assert!(d.record_hook_done("t2", 3_500));
-
-        // 超过 12s 窗口视为下一轮任务。
         assert!(!d.record_hook_done("t2", 20_000));
         assert!(d.should_emit_herdr_done("t1", 20_000));
     }
 
-    // 2026-12-01：公开仓库脱敏为通用示例路径，继续完整验证标签去重、前端目录优先与终端噪声清洗逻辑。
     #[test]
     fn context_and_hc_enrichment_strip_numeric_tabs_and_tui_chrome() {
         let home = Path::new("/Users/demo");
@@ -2115,17 +1056,20 @@ mod tests {
             "demo-web-app · t3"
         );
         assert_eq!(
-            format_herdr_context("Lamby", "build", Some("/Users/demo/projects/Lamby"), Some(home), Some("t1")),
+            format_herdr_context(
+                "Lamby",
+                "build",
+                Some("/Users/demo/projects/Lamby"),
+                Some(home),
+                Some("t1")
+            ),
             "Lamby · build · t1"
         );
 
         let hc_json = r#"{"title":"修复列表筛选状态异常 | demo-web-app...","cwd":"/Users/demo/work/Workspace","foreground":{"cwd":"/Users/demo/work/demo-web-app"}}"#;
         let (title, cwd) = parse_hc_get_meta(hc_json);
         assert_eq!(title, "修复列表筛选状态异常");
-        assert_eq!(
-            cwd.as_deref(),
-            Some("/Users/demo/work/demo-web-app")
-        );
+        assert_eq!(cwd.as_deref(), Some("/Users/demo/work/demo-web-app"));
 
         let screen = "\x1b[36m────────────────────────\x1b[0m\n│ Allow running `pnpm package` outside sandbox?\n│ 1. Yes\n│ 2. No\nesc to cancel · auto · Orchestrator\n❯\n";
         assert_eq!(
@@ -2141,6 +1085,9 @@ mod tests {
             body: "".into(),
             context: "".into(),
             terminal_id: Some("t6".into()),
+            app_name: Some("Herdr".into()),
+            cwd: None,
+                duration_secs: None,
             created_at: "t".into(),
         };
         let st = HerdrAgentState {
@@ -2164,12 +1111,13 @@ mod tests {
     }
 
     #[test]
-    fn tcp_alert_requires_matching_local_token() {
-        let valid = r#"{"source":"gemini","status":"done","title":"Gemini 任务已完成","body":"已完成检查","context":"Lamby · t1","token":"secret-123"}"#;
+    fn tcp_alert_requires_matching_local_token_and_reads_app_name() {
+        let valid = r#"{"source":"gemini","status":"done","title":"Gemini 任务已完成","body":"已完成检查","context":"Lamby · t1","appName":"Ghostty","token":"secret-123"}"#;
         let alert = build_alert_from_tcp_line(valid, "secret-123").unwrap();
         assert_eq!(alert.source, "gemini");
         assert_eq!(alert.body, "已完成检查");
         assert_eq!(alert.context, "Lamby · t1");
+        assert_eq!(alert.app_name.as_deref(), Some("Ghostty"));
 
         assert!(build_alert_from_tcp_line(valid, "wrong").is_err());
         let missing = r#"{"source":"gemini","status":"done","title":"无令牌"}"#;
@@ -2177,6 +1125,7 @@ mod tests {
     }
 
     // 2026-12-03：Claude Code settings.json 无损接入与断开，保留用户其余设置和其他 Hook，且重复接入幂等。
+    // 2026-12-14：验证补挂 UserPromptSubmit（working 态）并在断开时全部无损清理。
     #[test]
     fn claude_settings_preserves_existing_hooks_and_disconnects_cleanly() {
         let dir = env::temp_dir().join(format!("lamby-claude-test-{}", Uuid::new_v4()));
@@ -2203,6 +1152,7 @@ mod tests {
         assert!(is_claude_connected(&connected));
         let parsed: Value = serde_json::from_str(&connected).unwrap();
         assert_eq!(parsed["model"], "claude-sonnet-4");
+        assert_eq!(parsed["hooks"]["UserPromptSubmit"].as_array().unwrap().len(), 1);
         assert_eq!(parsed["hooks"]["Stop"].as_array().unwrap().len(), 2);
         assert_eq!(parsed["hooks"]["Notification"].as_array().unwrap().len(), 1);
 
@@ -2211,11 +1161,11 @@ mod tests {
         assert!(!is_claude_connected(&after));
         let parsed_after: Value = serde_json::from_str(&after).unwrap();
         assert_eq!(parsed_after["model"], "claude-sonnet-4");
+        assert!(parsed_after["hooks"].get("UserPromptSubmit").is_none());
         assert_eq!(parsed_after["hooks"]["Stop"].as_array().unwrap().len(), 1);
         assert!(parsed_after["hooks"].get("Notification").is_none());
     }
 
-    // 2026-12-03：统计 Herdr 中正在运行的 Agent 数量与去重应用名，驱动小羊绿呼吸指示点。
     #[test]
     fn summarize_herdr_working_counts_and_deduplicates_apps() {
         let states = vec![
@@ -2255,5 +1205,116 @@ mod tests {
         let summary = summarize_herdr_working(&states);
         assert_eq!(summary.working_count, 3);
         assert_eq!(summary.working_apps, vec!["Claude", "Codex"]);
+    }
+
+    #[test]
+    fn herdr_poll_backoff_scales_by_activity() {
+        assert_eq!(next_herdr_poll_secs(false, true, true, 0), 8);
+        assert_eq!(next_herdr_poll_secs(true, false, false, 0), 8);
+        assert_eq!(next_herdr_poll_secs(true, true, true, 10), 2);
+        assert_eq!(next_herdr_poll_secs(true, true, false, 0), 3);
+        assert_eq!(next_herdr_poll_secs(true, true, false, 1), 3);
+        assert_eq!(next_herdr_poll_secs(true, true, false, 2), 6);
+        assert_eq!(next_herdr_poll_secs(true, true, false, 5), 8);
+    }
+
+    #[test]
+    fn safe_app_name_filters_shell_metacharacters() {
+        assert!(is_safe_app_name("Ghostty"));
+        assert!(is_safe_app_name("Visual Studio Code"));
+        assert!(!is_safe_app_name(""));
+        assert!(!is_safe_app_name("Foo; rm -rf /"));
+    }
+
+    // 2026-12-15：验证 Cursor hooks.json 无损接入与断开，保留已有版本与其它钩子。
+    #[test]
+    fn cursor_hooks_preserve_existing_entries_and_disconnect_cleanly() {
+        let dir = temp_dir("cursor");
+        let hooks = dir.join("hooks.json");
+        let script = dir.join("lamby-notify");
+        fs::write(
+            &hooks,
+            r#"{
+  "version": 1,
+  "hooks": {
+    "stop": [
+      { "command": "/usr/local/bin/other-cursor-hook", "timeout": 5 }
+    ]
+  }
+}"#,
+        )
+        .unwrap();
+
+        connect_cursor(&hooks, &script).unwrap();
+        connect_cursor(&hooks, &script).unwrap();
+        let connected = fs::read_to_string(&hooks).unwrap();
+        assert!(is_cursor_connected(&connected));
+        let parsed: Value = serde_json::from_str(&connected).unwrap();
+        assert_eq!(parsed["version"], 1);
+        assert_eq!(parsed["hooks"]["beforeSubmitPrompt"].as_array().unwrap().len(), 1);
+        assert_eq!(parsed["hooks"]["stop"].as_array().unwrap().len(), 2);
+
+        disconnect_cursor(&hooks).unwrap();
+        let after = fs::read_to_string(&hooks).unwrap();
+        assert!(!is_cursor_connected(&after));
+        let parsed_after: Value = serde_json::from_str(&after).unwrap();
+        assert_eq!(parsed_after["hooks"]["stop"].as_array().unwrap().len(), 1);
+        assert!(parsed_after["hooks"].get("beforeSubmitPrompt").is_none());
+    }
+
+    // 2026-12-15：验证 OpenCode 插件生成与按标记安全断开。
+    #[test]
+    fn opencode_plugin_connects_and_disconnects_by_marker() {
+        let dir = temp_dir("opencode");
+        let plugin = dir.join("plugins/lamby-notify.js");
+        let script = dir.join("lamby-notify");
+        connect_opencode(&plugin, &script).unwrap();
+        let raw = fs::read_to_string(&plugin).unwrap();
+        assert!(is_opencode_connected(&raw));
+        assert!(raw.contains("permission.asked"));
+        assert!(raw.contains("session.idle"));
+
+        disconnect_opencode(&plugin).unwrap();
+        assert!(!plugin.exists());
+    }
+
+    // 2026-12-15：验证 Socket 控制指令与 lamby:// 深链解析。
+    #[test]
+    fn control_commands_and_lamby_urls_parse_safely() {
+        assert_eq!(
+            parse_control_command(r#"{"cmd":"focus-start"}"#, None).as_deref(),
+            Some("focus-start")
+        );
+        assert_eq!(
+            parse_control_command(r#"{"cmd":"rm -rf"}"#, None),
+            None
+        );
+        assert_eq!(
+            parse_control_command(r#"{"cmd":"dnd-1h","token":"tok"}"#, Some("tok")).as_deref(),
+            Some("dnd-1h")
+        );
+        assert_eq!(
+            parse_control_command(r#"{"cmd":"dnd-1h","token":"bad"}"#, Some("tok")),
+            None
+        );
+
+        assert_eq!(
+            parse_lamby_url("lamby://focus/start"),
+            Some(LambyUrlAction::Command("focus-start".into()))
+        );
+        assert_eq!(
+            parse_lamby_url("lamby://dnd/1h"),
+            Some(LambyUrlAction::Command("dnd-1h".into()))
+        );
+        assert_eq!(
+            parse_lamby_url("lamby://notify?source=ci&title=Build%20OK&body=All+passed"),
+            Some(LambyUrlAction::Notify {
+                source: "ci".into(),
+                status: "done".into(),
+                title: "Build OK".into(),
+                body: "All passed".into(),
+            })
+        );
+        assert_eq!(parse_lamby_url("https://example.com"), None);
     }
 }

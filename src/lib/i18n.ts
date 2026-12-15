@@ -32,6 +32,8 @@ export function getSourceLabel(lang: Language, source: string): string {
     codex: 'Codex',
     gemini: 'Gemini',
     claude: 'Claude',
+    cursor: 'Cursor',
+    opencode: 'OpenCode',
     cli: lang === 'en' ? 'Task' : '任务',
   };
   return base[source] ?? source;

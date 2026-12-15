@@ -2,7 +2,7 @@
 // 2026-12-03：新增 Claude Code 接入、提醒历史、全部已读与原生开机自启桌面调用入口。
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import type { Action, AgentActivity, DockEdge, ExternalAlert, IntegrationConfig, IntegrationStatus, IntegrationTool, Snapshot } from './types';
+import type { Action, AgentActivity, CustomSkin, DiagnosticsSnapshot, DockEdge, ExternalAlert, HitRect, IntegrationConfig, IntegrationStatus, IntegrationTool, Snapshot } from './types';
 import { previewSnapshot } from './preview';
 export const desktop = isTauri();
 export const preview = !desktop && import.meta.env.DEV && new URLSearchParams(location.search).has('preview');
@@ -21,6 +21,37 @@ export async function onEvent<T>(name: string, handler: (value: T) => void): Pro
 }
 export async function layout(width: number, height: number): Promise<void> {
   if (desktop) await invoke('set_layout', { width, height });
+}
+// 2026-12-14：上报可见交互区域，供桌面端动态开启透明空白区点击穿透。
+export async function setHitRegions(regions: HitRect[], passthroughEnabled: boolean): Promise<void> {
+  if (desktop) await invoke('set_hit_regions', { regions, passthroughEnabled });
+}
+// 2026-12-14：查询本机实时传感与点击穿透诊断信息。
+export async function getDiagnostics(): Promise<DiagnosticsSnapshot | null> {
+  return desktop ? invoke<DiagnosticsSnapshot>('get_diagnostics') : null;
+}
+// 2026-12-14：列出本地自定义皮肤包及打开皮肤包目录。
+export async function listCustomSkins(): Promise<CustomSkin[]> {
+  return desktop ? invoke<CustomSkin[]>('list_custom_skins') : [];
+}
+export async function openSkinsFolder(): Promise<string | null> {
+  if (!desktop) return null;
+  return invoke<string>('open_skins_folder');
+}
+// 2026-12-15：一键导入 .zip / .lambyskin 皮肤包与生成规范模板目录。
+export async function importSkinZip(): Promise<CustomSkin[] | null> {
+  if (!desktop) throw new Error('导入皮肤包需要在桌面客户端中操作。');
+  const { open } = await import('@tauri-apps/plugin-dialog');
+  const path = await open({
+    filters: [{ name: 'Lamby 皮肤包', extensions: ['zip', 'lambyskin'] }],
+    multiple: false,
+    directory: false,
+  });
+  return path ? invoke<CustomSkin[]>('import_skin_zip', { path }) : null;
+}
+export async function createSkinTemplate(): Promise<string | null> {
+  if (!desktop) return null;
+  return invoke<string>('create_skin_template');
 }
 // 2026-12-07：查询主窗口当前贴靠的屏幕边缘（用于边缘半隐 Peek 交互）。
 export async function getDockEdge(): Promise<DockEdge> {
@@ -51,11 +82,16 @@ export async function speak(text:string):Promise<void>{
 
 // 2026-12-01：外部任务提醒与跨电脑路径配置统一桌面调用入口。
 const defaultIntegrationStatus: IntegrationStatus = {
-  config: { enabled: true, herdrWatch: true, customHerdrBin: '', customCodexConfig: '', customGeminiHooks: '', customClaudeSettings: '' },
+  config: {
+    enabled: true, herdrWatch: true, customHerdrBin: '', customCodexConfig: '', customGeminiHooks: '',
+    customClaudeSettings: '', customCursorHooks: '', customOpencodePlugin: '', passiveSessionWatch: false,
+  },
   notifyScript: 'lamby-notify', herdrBin: null, herdrRunning: false,
   codexConfigPath: '~/.codex/config.toml', codexDetected: false, codexConnected: false,
   geminiHooksPath: '~/.gemini/config/hooks.json', geminiDetected: false, geminiConnected: false,
   claudeSettingsPath: '~/.claude/settings.json', claudeDetected: false, claudeConnected: false,
+  cursorHooksPath: '~/.cursor/hooks.json', cursorDetected: false, cursorConnected: false,
+  opencodePluginPath: '~/.config/opencode/plugins/lamby-notify.js', opencodeDetected: false, opencodeConnected: false,
 };
 export async function getExternalAlerts(): Promise<ExternalAlert[]> {
   return desktop ? invoke<ExternalAlert[]>('get_external_alerts') : [];
@@ -73,11 +109,15 @@ export async function clearExternalAlertHistory(): Promise<ExternalAlert[]> {
   return desktop ? invoke<ExternalAlert[]>('clear_external_alert_history') : [];
 }
 export async function getAgentActivity(): Promise<AgentActivity> {
-  return desktop ? invoke<AgentActivity>('get_agent_activity') : { workingCount: 0, workingApps: [] };
+  return desktop ? invoke<AgentActivity>('get_agent_activity') : { workingCount: 0, workingApps: [], workingItems: [] };
 }
-export async function focusExternalAlert(id: string, terminalId: string): Promise<ExternalAlert[]> {
+export async function focusExternalAlert(id: string, terminalId?: string | null, appName?: string | null, cwd?: string | null): Promise<ExternalAlert[]> {
   if (!desktop) return [];
-  return invoke<ExternalAlert[]>('focus_external_alert', { id, terminalId });
+  return invoke<ExternalAlert[]>('focus_external_alert', { id, terminalId: terminalId ?? null, appName: appName ?? null, cwd: cwd ?? null });
+}
+export async function focusWorkingAgent(terminalId?: string | null, appName?: string | null, cwd?: string | null): Promise<void> {
+  if (!desktop) return;
+  await invoke('focus_working_agent', { terminalId: terminalId ?? null, appName: appName ?? null, cwd: cwd ?? null });
 }
 export async function getIntegrations(): Promise<IntegrationStatus> {
   return desktop ? invoke<IntegrationStatus>('get_integrations') : defaultIntegrationStatus;

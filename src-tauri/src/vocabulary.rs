@@ -157,8 +157,12 @@ pub fn snapshot(c: &Connection, now: DateTime<Local>) -> Result<Snapshot> {
         learned,
     })
 }
-pub fn reminder(c: &Connection, now: DateTime<Local>) -> Result<Option<Reminder>> {
-    let s = snapshot(c, now)?;
+// 2026-12-14：复用已有词库快照计算复习提醒，避免 snapshot() 内二次全表反序列化词条与复习历史。
+pub fn reminder_from_snapshot(
+    c: &Connection,
+    s: &Snapshot,
+    now: DateTime<Local>,
+) -> Result<Option<Reminder>> {
     let p = &s.preferences;
     if !p.enabled || s.due.is_empty() {
         return Ok(None);
@@ -180,6 +184,39 @@ pub fn reminder(c: &Connection, now: DateTime<Local>) -> Result<Option<Reminder>
         kind: "vocabulary".into(),
         id: format!("vocab:{today}:{bucket}"),
         title: format!("有 {} 个英文可以复习了", s.due.len()),
+        next_at: now,
+    }))
+}
+// 2026-12-14：独立提醒检查先校验开关、时段与每日上限，再仅计数到期词条，不再加载全部复习历史。
+pub fn reminder(c: &Connection, now: DateTime<Local>) -> Result<Option<Reminder>> {
+    let p: Preferences = f::get(c, "vocab_prefs", "settings")?.unwrap_or_default();
+    if !p.enabled {
+        return Ok(None);
+    }
+    let time = now.format("%H:%M").to_string();
+    if time < p.start || time >= p.end {
+        return Ok(None);
+    }
+    let today = now.date_naive().to_string();
+    let state: Option<ReminderState> = f::get(c, "vocab_reminders", &today)?;
+    let issued_count = state.as_ref().map(|s| s.count).unwrap_or(0);
+    if issued_count >= p.daily_limit
+        || state.is_some_and(|s| now < s.last_at + Duration::minutes(p.interval_minutes))
+    {
+        return Ok(None);
+    }
+    let due_count = f::all::<Word>(c, "word")?
+        .into_iter()
+        .filter(|w| !w.archived && w.due_at <= now)
+        .count();
+    if due_count == 0 {
+        return Ok(None);
+    }
+    let bucket = issued_count;
+    Ok(Some(Reminder {
+        kind: "vocabulary".into(),
+        id: format!("vocab:{today}:{bucket}"),
+        title: format!("有 {} 个英文可以复习了", due_count),
         next_at: now,
     }))
 }

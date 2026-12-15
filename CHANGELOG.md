@@ -2,6 +2,25 @@
 
 本项目版本记录参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 规范。
 
+## [0.6.0] - 2026-12-15
+
+### 新增功能（Added）
+- **屏幕三边磁吸收缩为极简小 Icon**：支持拖动小羊至屏幕左 / 右 / 顶三边自动磁吸收缩为 `32px` 窄贴边半圆标签（展示迷你小羊 + 专注分钟 / AI 绿点 / `!` / `🌙`），彻底释放背后编辑区与滚动条；单击展开完整小羊（支持点击收边箭头或离开 `6.5s` 自动回边），按住拖离边缘即刻还原。
+- **透明空白区动态点击穿透**：新增光标命中检测与 `set_hit_regions` 桥接，收起态压缩小羊外围留白并内收热区，光标离开小羊或气泡实体区自动穿透点击，彻底消除透明外框遮挡背后应用点击的问题。
+- **AI 副驾生态扩展与精准跳窗**：
+  - 新增 **Cursor**（`~/.cursor/hooks.json` 无损挂载 `beforeSubmitPrompt` / `stop`）与 **OpenCode**（`~/.config/opencode/plugins/lamby-notify.js`）一键接入，补齐 Claude Code `UserPromptSubmit` → `working` 完整三态闭环。
+  - `notify_script.py` 自动推断来源终端/IDE（`appName`）与工作目录（`cwd`），macOS 支持按项目名窗口精准跳窗；自动记录并展示单次 Agent 耗时（`durationSecs`），多 Agent 并发完成增加 3 秒提示音防抖。
+  - 新增多 Agent「进行中」微看板（点击绿呼吸点展开 `LiveAgentsCard`，实时跳秒与一键跳窗）及可选零配置只读 Session mtime 兜底探测（`passive.rs`，不读正文）。
+- **菜单栏精简态、温柔打断与护眼 / 周节律**：
+  - macOS 顶部菜单栏可选显示极简实时状态（`18m` / `2⚡` / `!` / `🌙`）；支持前台应用自动静默名单（`quietApps`）零权限免打扰。
+  - 全屏休息遮罩支持「再专注 5 分钟」温柔缓冲；新增可选 20-20-20 护眼微提醒（与喝水互斥防堆叠、共享免打扰与离开顺延）；今日回顾新增近 7 天节律条与 Markdown 周报一键复制。
+- **自定义皮肤包、本机诊断与自动化入口**：支持 `<app_data_dir>/skins/<slug>/` 本地皮肤包与 `.zip` / `.lambyskin` 一键导入及模板生成；小羊悬停展示一句话状态摘要，设置页新增折叠式本机只读诊断面板；本地 Socket 与 `single_instance` 支持 `--cmd` 与 `lamby://` 深链联动 Raycast / Shell。
+
+### 优化与修复（Changed & Fixed）
+- **低功耗与模块化重构**：高频后台计时与传感改为轻量 `tick-state` 推送（闲置线程自动降频至 2s，`notice` 30 天自动清理），完成 `store`、`integrations`、`desktop` 与 `settings` 模块化拆分，清理历史死样式；Windows 补齐锁屏与全屏防息屏检测。
+- **状态机精准度修复**：修正敲键盘羊专注待命误显打瞌睡帧、离开工位期间错误睁眼及回归判定阈值问题；macOS 麦克风检测升级为进程级 `kAudioProcessPropertyIsRunningInput`，解决佩戴蓝牙耳机播放音频或开启白噪音误判「开会中」的问题；Herdr 异常退出残留状态连续失败 2 次自动清理。
+- **macOS 拖拽磁吸竞态修复**：采用物理屏边检测与鼠标松开防抖稳定机制，并用守卫屏蔽程序自调尺寸/位置期间的伪 `Moved` 事件，杜绝贴边缩窗悬空或误脱吸。
+
 ## [0.4.0] - 2026-12-07
 
 ### 新增功能（Added）

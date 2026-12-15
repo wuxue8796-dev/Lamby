@@ -7,12 +7,39 @@ export type ChimeKind = 'done' | 'blocked' | 'focus';
 type AudioContextCtor = typeof AudioContext;
 
 let sharedCtx: AudioContext | null = null;
+let suspendTimer: ReturnType<typeof setTimeout> | undefined;
+let chimePendingUntil = 0;
+let lastExternalChimeAt = -Infinity;
+const EXTERNAL_CHIME_DEBOUNCE_MS = 3000;
+
+// 2026-12-14：无白噪音且提示音播完后自动 suspend()，彻底释放 macOS coreaudiod 活跃音频流。
+function cancelIdleSuspend() {
+  clearTimeout(suspendTimer);
+  suspendTimer = undefined;
+}
+
+function suspendAudioContextIfIdle() {
+  if (activeAmbient || activePreview) return;
+  if (Date.now() < chimePendingUntil) return;
+  if (sharedCtx && sharedCtx.state === 'running' && typeof sharedCtx.suspend === 'function') {
+    void sharedCtx.suspend().catch(() => {});
+  }
+}
+
+function scheduleIdleSuspend(delayMs: number) {
+  cancelIdleSuspend();
+  suspendTimer = setTimeout(() => {
+    suspendTimer = undefined;
+    suspendAudioContextIfIdle();
+  }, delayMs);
+}
 
 function getAudioContext(): AudioContext | null {
   if (typeof window === 'undefined') return null;
   const Ctor = (window.AudioContext || (window as unknown as { webkitAudioContext?: AudioContextCtor }).webkitAudioContext);
   if (!Ctor) return null;
   try {
+    cancelIdleSuspend();
     if (!sharedCtx || sharedCtx.state === 'closed') {
       sharedCtx = new Ctor();
     }
@@ -55,9 +82,25 @@ export function playChime(kind: ChimeKind): void {
       scheduleTone(ctx, 440.0, 0, 0.2, 0.05);
       scheduleTone(ctx, 659.25, 0.14, 0.28, 0.055);
     }
+    // 2026-12-14：最长提示音约 0.44s，留出余量至 650ms 后自动挂起空闲 AudioContext。
+    chimePendingUntil = Math.max(chimePendingUntil, Date.now() + 600);
+    if (!activeAmbient && !activePreview) {
+      scheduleIdleSuspend(650);
+    }
   } catch {
     // 忽略受限环境下的音频播放异常，不影响核心交互。
   }
+}
+
+// 2026-12-14：多 Agent 并发完成时的 3 秒提示音防抖（紧急 blocked 不受普通 done 防抖抑制）。
+export function playChimeDebounced(kind: ChimeKind): boolean {
+  const now = Date.now();
+  if (kind !== 'blocked' && now - lastExternalChimeAt < EXTERNAL_CHIME_DEBOUNCE_MS) {
+    return false;
+  }
+  lastExternalChimeAt = now;
+  playChime(kind);
+  return true;
 }
 
 // 2026-12-07：程序化合成循环白噪音缓冲（零 MP3 体积增量），通过柔和滤波呈现雨声/暖棕噪/壁炉。
@@ -124,20 +167,29 @@ function buildNoiseBuffer(ctx: AudioContext, kind: Exclude<AmbientSound, 'off'>)
   return buffer;
 }
 
-function teardownAmbientNow() {
+function teardownAmbientNow(suspendIfIdle = true) {
   clearTimeout(stopTimer);
   stopTimer = undefined;
-  if (!activeAmbient) return;
-  try {
-    activeAmbient.source.stop();
-    activeAmbient.source.disconnect();
-    activeAmbient.lfo?.stop();
-    activeAmbient.lfo?.disconnect();
-    activeAmbient.masterGain.disconnect();
-  } catch {
-    // 忽略已停止节点的清理异常。
+  if (activeAmbient) {
+    try {
+      activeAmbient.source.stop();
+      activeAmbient.source.disconnect();
+      activeAmbient.lfo?.stop();
+      activeAmbient.lfo?.disconnect();
+      activeAmbient.masterGain.disconnect();
+    } catch {
+      // 忽略已停止节点的清理异常。
+    }
+    activeAmbient = null;
   }
-  activeAmbient = null;
+  if (suspendIfIdle) {
+    const remainingChimeMs = chimePendingUntil - Date.now();
+    if (remainingChimeMs > 0) {
+      scheduleIdleSuspend(remainingChimeMs + 50);
+    } else {
+      suspendAudioContextIfIdle();
+    }
+  }
 }
 
 function targetGainFor(volume: number): number {
@@ -150,7 +202,7 @@ function startAmbient(kind: Exclude<AmbientSound, 'off'>, volume: number) {
   const ctx = getAudioContext();
   if (!ctx) return;
   try {
-    teardownAmbientNow();
+    teardownAmbientNow(false);
     const source = ctx.createBufferSource();
     source.buffer = buildNoiseBuffer(ctx, kind);
     source.loop = true;
@@ -215,19 +267,23 @@ export function stopAmbientSound(): void {
   clearTimeout(previewTimer);
   previewTimer = undefined;
   activePreview = false;
-  if (!activeAmbient) return;
+  if (!activeAmbient) {
+    // 2026-12-14：即使未起播白噪音，若 AudioContext 仍处于 running 且空闲，也及时释放。
+    suspendAudioContextIfIdle();
+    return;
+  }
   const ctx = sharedCtx;
   if (ctx && ctx.state !== 'closed') {
     try {
       activeAmbient.masterGain.gain.setTargetAtTime(0.0001, ctx.currentTime, 0.12);
       clearTimeout(stopTimer);
-      stopTimer = setTimeout(() => teardownAmbientNow(), 380);
+      stopTimer = setTimeout(() => teardownAmbientNow(true), 380);
       return;
     } catch {
       // 回退到立即停止
     }
   }
-  teardownAmbientNow();
+  teardownAmbientNow(true);
 }
 
 // 2026-12-07：根据当前专注/免打扰状态平滑同步白噪音，免打扰期间自动静默。
@@ -239,6 +295,7 @@ export function syncAmbientSound(kind: AmbientSound, volume: number, shouldPlay:
   }
   clearTimeout(stopTimer);
   stopTimer = undefined;
+  cancelIdleSuspend();
   if (activeAmbient && activeAmbient.kind === kind && sharedCtx && sharedCtx.state !== 'closed') {
     try {
       if (sharedCtx.state === 'suspended') {
@@ -275,4 +332,16 @@ export function previewAmbientSound(kind: AmbientSound, volume: number): void {
 // 2026-12-07：仅供单元测试检查当前活跃白噪音状态，不对外暴露内部音频节点。
 export function getActiveAmbientKind(): AmbientSound {
   return activeAmbient ? activeAmbient.kind : 'off';
+}
+
+// 2026-12-14：仅供单元测试重置共享 AudioContext 句柄，避免用例间串扰。
+export function resetAudioForTests(): void {
+  clearTimeout(previewTimer);
+  previewTimer = undefined;
+  activePreview = false;
+  cancelIdleSuspend();
+  chimePendingUntil = 0;
+  lastExternalChimeAt = -Infinity;
+  teardownAmbientNow(false);
+  sharedCtx = null;
 }

@@ -29,7 +29,7 @@ vi.mock('../src/lib/api', () => ({
     state.listeners.set(name, handler);
     return () => { if (state.listeners.get(name) === handler) state.listeners.delete(name); };
   },
-  layout: async () => {}, getDockEdge: async () => null, keyboardPermission: async () => false, backup: async () => null,
+  layout: async () => {}, setHitRegions: async () => {}, getDockEdge: async () => null, getDiagnostics: async () => null, listCustomSkins: async () => [], openSkinsFolder: async () => null, keyboardPermission: async () => false, backup: async () => null,
   getAutostart: async () => false, setAutostart: async (v: boolean) => v,
   getIntegrations: async () => ({
     config: { enabled: true, herdrWatch: true, customHerdrBin: '', customCodexConfig: '', customGeminiHooks: '', customClaudeSettings: '' },
@@ -44,7 +44,7 @@ vi.mock('../src/lib/api', () => ({
   clearExternalAlertHistory: async () => { state.clearHistory(); return []; },
   dismissAllExternalAlerts: async () => { state.dismissAllAlerts(); return []; },
   dismissExternalAlert: async (id: string) => { state.dismissAlert(id); return []; },
-  focusExternalAlert: async (id: string, tid: string) => { state.focusAlert(id, tid); return []; },
+  focusExternalAlert: async (id: string, tid?: string | null, appName?: string | null) => { state.focusAlert(id, tid ?? null, appName ?? null); return []; },
 }));
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
@@ -116,7 +116,7 @@ it('外部任务提醒气泡展示来源与跳转按钮，且不影响打字动�
   act(() => state.listeners.get('typing-pulse')?.(null));
   expect(frame()).toBe('/pets/lamby_tapL.png');
   await act(async () => { fireEvent.click(screen.getByRole('button', { name: '去看看' })); });
-  expect(state.focusAlert).toHaveBeenCalledWith('a1', 't1');
+  expect(state.focusAlert).toHaveBeenCalledWith('a1', 't1', null);
 });
 // 2026-12-01：外部提醒去除重复来源前缀并展示上下文、时间与三颗小泡泡连线；喝水气泡同样带连线。
 // 2026-12-02：使用本地时间构造 ISO 字符串，保证在 UTC（GitHub Actions）与任意本地时区下均稳定展示为 14:05。
@@ -340,36 +340,41 @@ it('专注完成任务、专注中外部完成与胶囊模式均正确撒花', a
   ]));
   expect(container.querySelectorAll('.capsule-pet-slot .pet-confetti i').length).toBe(8);
 });
-// 2026-12-07：贴边半隐（Edge Peek）在靠屏边且无提醒时退回屏边，鼠标划过或来提醒时立即探出；全局快捷键事件可切换面板。
-it('贴边半隐在靠屏边时激活，鼠标移入或来气泡时探出，全局快捷键可切换面板', async () => {
+// 2026-12-15：屏幕边缘磁吸小图标在靠屏边且无提醒时收缩为窄标签，点击展回完整小羊、移开或点收边后缩回，来气泡自动展回，全局快捷键可切换面板。
+it('屏幕贴边自动收缩为极简小图标，点击或来气泡展回完整小羊，全局快捷键可切换面板', async () => {
   const { container } = render(<App />);
   await act(async () => {});
 
-  // 收到右侧贴边信号后，小羊容器进入半隐状态
+  // 收到右侧贴边信号后，窗口收缩为极简贴边小图标
   act(() => state.listeners.get('dock-edge')?.('right'));
+  const dockTab = screen.getByRole('button', { name: '展开贴边小羊' });
+  expect(dockTab.classList.contains('dock-right')).toBe(true);
+  expect(container.querySelector('.app-shell')?.classList.contains('edge-docked')).toBe(true);
+
+  // 点击贴边小图标立即展回完整小羊，鼠标移出超过 6.5s 后自动缩回边缘
+  fireEvent.click(dockTab);
+  expect(screen.queryByRole('button', { name: '展开贴边小羊' })).toBeNull();
   const wrapper = container.querySelector('.pet-wrapper');
-  expect(wrapper?.classList.contains('edge-peek')).toBe(true);
-  expect(wrapper?.classList.contains('peek-right')).toBe(true);
-
-  // 鼠标移入立刻探出，移出超过 1.1s 后恢复半隐
-  fireEvent.pointerEnter(wrapper!);
-  expect(wrapper?.classList.contains('edge-peek')).toBe(false);
   fireEvent.pointerLeave(wrapper!);
-  act(() => vi.advanceTimersByTime(1200));
-  expect(wrapper?.classList.contains('edge-peek')).toBe(true);
+  act(() => vi.advanceTimersByTime(6600));
+  expect(screen.getByRole('button', { name: '展开贴边小羊' })).toBeTruthy();
 
-  // 收到 AI 提醒气泡时自动探出不遮挡气泡
+  // 收到 AI 提醒气泡时自动展回完整小羊，不遮挡气泡
   const t = new Date(2026, 11, 7, 15, 20, 0).toISOString();
   act(() => state.listeners.get('external-alerts')?.([
     { id: 'peek-1', source: 'claude', status: 'blocked', title: '等待确认', body: 'Allow command?', context: 'Lamby', terminalId: null, createdAt: t },
   ]));
-  expect(wrapper?.classList.contains('edge-peek')).toBe(false);
+  expect(screen.queryByRole('button', { name: '展开贴边小羊' })).toBeNull();
 
   // 全局快捷键事件 toggle-panel 展开再收起主面板
   act(() => state.listeners.get('hotkey-action')?.('toggle-panel'));
   expect(screen.getByLabelText('羊小隅待办面板')).toBeTruthy();
   act(() => state.listeners.get('hotkey-action')?.('toggle-panel'));
   expect(screen.queryByLabelText('羊小隅待办面板')).toBeNull();
+
+  // 2026-12-15：左贴边展开气泡/面板时，app-shell 挂 edge-anchor-left 对齐左侧。
+  act(() => state.listeners.get('dock-edge')?.('left'));
+  expect(container.querySelector('.app-shell')?.classList.contains('edge-anchor-left')).toBe(true);
 });
 // 2026-12-07：专注条快捷声波按钮可一键开关白噪音。
 it('专注条提供一键白噪音开关并持久化保存', async () => {
@@ -382,4 +387,66 @@ it('专注条提供一键白噪音开关并持久化保存', async () => {
     op: 'save_settings',
     settings: expect.objectContaining({ ambientSound: 'rain' }),
   });
+});
+// 2026-12-14：回归验证工作/休息/离开态准确性——专注工作时敲键盘羊保持清醒（不误显瞌睡帧），休息态伸懒腰，离开工位保持瞌睡帧并暂停 CSS 动画。
+it('专注工作时敲键盘羊保持清醒，休息态展示伸懒腰，离开工位保持瞌睡并挂 away-paused 停动画', async () => {
+  // 1. 专注进行中未敲键时，敲键盘小羊应为清醒待命（lamby_idle.png），绝不显示鼻涕泡瞌睡帧。
+  state.snapshot!.focus = { id: 'f-work', taskId: 'preview-1', title: '写代码', kind: 'focus', phase: 'running', plannedSeconds: 1500, elapsedSeconds: 30, interrupted: false, recorded: false };
+  await mount();
+  expect(frame()).toBe('/pets/lamby_idle.png');
+  fireEvent.keyDown(window, { key: 'x', code: 'KeyX' });
+  expect(frame()).toBe('/pets/lamby_tapL.png');
+  act(() => vi.advanceTimersByTime(160));
+  expect(frame()).toBe('/pets/lamby_idle.png');
+
+  // 2. 休息进行中（kind='break'），无论在专注条还是收起计时回到桌宠，小羊均呈现伸懒腰（pet-stretch）。
+  state.snapshot!.focus = { id: 'f-break', taskId: null, title: '休息一下', kind: 'break', phase: 'running', plannedSeconds: 300, elapsedSeconds: 5, interrupted: false, recorded: false };
+  await act(async () => { state.listeners.get('snapshot')?.(structuredClone(state.snapshot!)); });
+  expect(screen.getByRole('img', { name: '敲键盘小羊' }).classList.contains('pet-stretch')).toBe(true);
+  fireEvent.click(screen.getByRole('button', { name: '收起计时' }));
+  expect(screen.getByRole('img', { name: '敲键盘小羊' }).classList.contains('pet-stretch')).toBe(true);
+
+  // 3. 离开工位 / 锁屏（awayActive=true）时，小羊保持瞌睡帧（不突兀醒来），同时 app-shell 挂 away-paused 暂停 zZz 等循环动画。
+  state.snapshot!.focus = null;
+  state.snapshot!.awayActive = true;
+  state.snapshot!.systemSleepy = true;
+  await act(async () => { state.listeners.get('snapshot')?.(structuredClone(state.snapshot!)); });
+  expect(frame()).toBe('/pets/lamby_sleepy.png');
+  expect(document.querySelector('.app-shell')?.classList.contains('away-paused')).toBe(true);
+});
+// 2026-12-14：验证高频增量 tick-state 合并、20-20-20 护眼气泡、非 Herdr 终端唤起与任务耗时展示。
+it('支持 tick-state 增量更新、护眼气泡确认与非 Herdr 终端应用一键唤起及耗时展示', async () => {
+  state.dispatched.mockClear();
+  state.focusAlert.mockClear();
+  await mount();
+
+  // 1. 收到轻量 tick-state 增量，原地更新护眼气泡与今日专注秒数，不丢任务列表。
+  act(() => state.listeners.get('tick-state')?.({
+    today: state.snapshot!.today,
+    focus: null,
+    focusEndPrompt: null,
+    hydration: state.snapshot!.hydration,
+    eyeCare: { pending: true, nextAt: '2026-11-30T10:20:00+08:00' },
+    reminder: null,
+    dndActive: false,
+    autoDndActive: false,
+    autoDndReason: null,
+    awayActive: false,
+    systemSleepy: false,
+    todayFocusSeconds: 1800,
+    dndMode: 'off',
+    dndUntil: null,
+  }));
+  expect(screen.getByText('远眺 20 秒，护护眼')).toBeTruthy();
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: '远眺好啦' })); });
+  expect(state.dispatched).toHaveBeenCalledWith({ op: 'confirm_eye_care' });
+
+  // 2. 收到非 Herdr 外部提醒（带 appName 与 durationSecs），展示耗时并支持点击「去看看」唤起 Ghostty。
+  const t = new Date(2026, 11, 14, 15, 30, 0).toISOString();
+  act(() => state.listeners.get('external-alerts')?.([
+    { id: 'gh-1', source: 'claude', status: 'done', title: 'Claude 任务已完成', body: '重构完成', context: 'Lamby', terminalId: null, appName: 'Ghostty', durationSecs: 134, createdAt: t },
+  ]));
+  expect(screen.getByText(/耗时 2m 14s/)).toBeTruthy();
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: '去看看' })); });
+  expect(state.focusAlert).toHaveBeenCalledWith('gh-1', null, 'Ghostty');
 });

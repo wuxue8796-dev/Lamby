@@ -10,6 +10,17 @@ export function duration(seconds: number): string {
   if (seconds > 0 && seconds < 60) return `${seconds}s`;
   return `${Math.floor(seconds / 60)}m`;
 }
+// 2026-12-14：格式化单次 AI 任务耗时（如 42s / 2m 14s / 1h 05m），仅做纯展示格式化。
+export function alertDuration(seconds?: number | null): string {
+  if (!seconds || !Number.isFinite(seconds) || seconds < 1) return '';
+  const total = Math.floor(seconds);
+  if (total < 60) return `${total}s`;
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  if (h > 0) return m > 0 ? `${h}h ${m}m` : `${h}h`;
+  return s > 0 ? `${m}m ${s}s` : `${m}m`;
+}
 export function dateLabel(date: string | null, today: string, lang: Language = 'zh'): string {
   if (!date) return lang === 'en' ? 'Inbox' : '待安排';
   if (date === today) return lang === 'en' ? 'Today' : '今天';

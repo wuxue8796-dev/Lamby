@@ -10,11 +10,16 @@ import { BreakOverlay } from '../src/components/BreakOverlay';
 import { RoutinePanel } from '../src/components/RoutinePanel';
 import { VocabularyPanel } from '../src/components/VocabularyPanel';
 import { OnboardingCard } from '../src/components/OnboardingCard';
+import { PetStage } from '../src/components/Pet';
+import { LiveAgentsCard } from '../src/components/LiveAgentsCard';
 import { previewSnapshot } from '../src/lib/preview';
 import { duration, timer } from '../src/lib/format';
 const apiMocks = vi.hoisted(() => ({
   integrationStatus: {
-    config: { enabled: true, herdrWatch: true, customHerdrBin: '', customCodexConfig: '', customGeminiHooks: '', customClaudeSettings: '' },
+    config: {
+      enabled: true, herdrWatch: true, customHerdrBin: '', customCodexConfig: '', customGeminiHooks: '',
+      customClaudeSettings: '', customCursorHooks: '', customOpencodePlugin: '', passiveSessionWatch: false,
+    },
     notifyScript: '/mock/bin/lamby-notify',
     herdrBin: '/mock/bin/herdr-app',
     herdrRunning: true,
@@ -27,6 +32,12 @@ const apiMocks = vi.hoisted(() => ({
     claudeSettingsPath: '/mock/.claude/settings.json',
     claudeDetected: true,
     claudeConnected: false,
+    cursorHooksPath: '/mock/.cursor/hooks.json',
+    cursorDetected: true,
+    cursorConnected: false,
+    opencodePluginPath: '/mock/.config/opencode/plugins/lamby-notify.js',
+    opencodeDetected: true,
+    opencodeConnected: false,
   },
   setToolIntegration: vi.fn(),
   sendTestExternalAlert: vi.fn().mockResolvedValue([]),
@@ -45,11 +56,30 @@ vi.mock('../src/lib/api', () => ({
   speak: async (text: string) => apiMocks.speak(text),
   getIntegrations: async () => apiMocks.integrationStatus,
   saveIntegrationConfig: async (config: typeof apiMocks.integrationStatus.config) => ({ ...apiMocks.integrationStatus, config }),
-  setToolIntegration: (tool: 'codex' | 'gemini' | 'claude', connect: boolean) => apiMocks.setToolIntegration(tool, connect),
+  setToolIntegration: (tool: 'codex' | 'gemini' | 'claude' | 'cursor' | 'opencode', connect: boolean) => apiMocks.setToolIntegration(tool, connect),
   sendTestExternalAlert: async () => { apiMocks.sendTestExternalAlert(); return []; },
   previewBreakOverlay: async () => { await apiMocks.previewBreakOverlay(); },
   closeBreakOverlay: async () => { await apiMocks.closeBreakOverlay(); },
   getSnapshot: async () => apiMocks.overlaySnapshot ?? previewSnapshot(),
+  getDiagnostics: async () => ({
+    idleSeconds: 12,
+    screenLocked: false,
+    displaySleepPrevented: false,
+    meetingReason: null,
+    frontmostApp: 'Cursor',
+    autoDndReason: null,
+    awayActive: false,
+    systemSleepy: false,
+    activeTimer: false,
+    herdrPollSecs: 6,
+    workingCount: 0,
+    hitRegionsCount: 1,
+    clickThroughActive: true,
+    dockEdge: 'right',
+  }),
+  openSkinsFolder: async () => '/mock/skins',
+  importSkinZip: async () => null,
+  createSkinTemplate: async () => '/mock/skins/my-custom-pet',
   onEvent: async () => () => {},
   dispatch: async (action: unknown) => apiMocks.dispatch(action),
 }));
@@ -405,11 +435,16 @@ describe('专注状态', () => {
     const send = vi.fn().mockResolvedValue(true);
     render(<SettingsPanel snapshot={snapshot} send={send} onSnapshot={vi.fn()} onError={vi.fn()} />);
 
-    // 外观 Tab：贴边半隐与全局快捷键即时保存
-    await userEvent.click(screen.getByLabelText(/靠屏边自动半隐/));
+    // 外观 Tab：贴边磁吸小图标、菜单栏精简状态与全局快捷键即时保存
+    await userEvent.click(screen.getByLabelText(/拖到屏幕左\/右\/顶边框自动吸附成小图标/));
     expect(send).toHaveBeenCalledWith({
       op: 'save_settings',
       settings: expect.objectContaining({ edgePeek: false }),
+    });
+    await userEvent.click(screen.getByLabelText(/顶部菜单栏显示精简状态/));
+    expect(send).toHaveBeenCalledWith({
+      op: 'save_settings',
+      settings: expect.objectContaining({ trayStatusEnabled: false }),
     });
     expect(screen.getByLabelText('快捷键列表')).toBeTruthy();
 
@@ -426,5 +461,158 @@ describe('专注状态', () => {
       op: 'save_settings',
       settings: expect.objectContaining({ pauseFocusOnAway: true }),
     });
+    // 2026-12-14：开启 20-20-20 护眼微提醒即时保存；模块与数据 Tab 可展开本机状态诊断。
+    await userEvent.click(screen.getByLabelText(/开启 20-20-20 护眼微提醒/));
+    expect(send).toHaveBeenCalledWith({
+      op: 'save_settings',
+      settings: expect.objectContaining({ eyeCareEnabled: true }),
+    });
+    await userEvent.click(screen.getByRole('tab', { name: '模块与数据' }));
+    await userEvent.click(screen.getByText(/本机状态诊断/));
+    expect(await screen.findByText('12s')).toBeTruthy();
+    expect(screen.getByText('on (1)')).toBeTruthy();
+  });
+
+  // 2026-12-14：今日回顾卡片展示近 7 天节律条，并支持复制 Markdown 周报。
+  it('今日回顾展示近 7 天专注节律条并支持复制 Markdown 周报', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+    render(<TaskPanel view="done" onViewChange={vi.fn()} snapshot={previewSnapshot()} todayAiDoneCount={3} send={vi.fn().mockResolvedValue(true)} busy={false} onFocus={vi.fn()} />);
+    expect(screen.getByLabelText('近 7 天专注节律')).toBeTruthy();
+    expect(screen.getByText('AI 完成 3 项')).toBeTruthy();
+    await userEvent.click(screen.getByRole('button', { name: '复制周报' }));
+    expect(writeText).toHaveBeenCalledWith(expect.stringContaining('近 7 天节律周报'));
+    expect(writeText).toHaveBeenCalledWith(expect.stringContaining('| 2026-11-30 |'));
+  });
+
+  // 2026-12-15：屏幕边缘磁吸小 Icon、点击展开完整小羊、多 Agent 微看板与静默应用/AI 接入验证。
+  it('贴边磁吸态收缩为小图标并支持点击展开完整小羊与收边', async () => {
+    const onDockReveal = vi.fn();
+    const onDockCollapse = vi.fn();
+    const onOpenLiveAgents = vi.fn();
+    const { rerender } = render(
+      <PetStage
+        skin="bongo"
+        compactMode="pet"
+        expanded={false}
+        hasFocus={false}
+        isBreakRunning={false}
+        focusRemainingMin={18}
+        hydrationPending={false}
+        dndActive={false}
+        systemSleepy={false}
+        awayActive={false}
+        desktop={true}
+        edgePeekEnabled={true}
+        dockEdge="right"
+        dockMinimized={true}
+        hasBubble={false}
+        keyboardReaction={false}
+        activityTick={0}
+        animation="idle"
+        celebrating={false}
+        celebrateKey={0}
+        agentActivity={{ workingCount: 2, workingApps: ['Claude', 'Cursor'], workingItems: [] }}
+        hasBlocked={false}
+        todayCount={2}
+        lang="zh"
+        onError={vi.fn()}
+        onDockReveal={onDockReveal}
+        onDockCollapse={onDockCollapse}
+        onOpenLiveAgents={onOpenLiveAgents}
+        onPointerDown={vi.fn()}
+        onPointerMove={vi.fn()}
+        onClick={vi.fn()}
+      />,
+    );
+    const dockBtn = screen.getByRole('button', { name: '展开贴边小羊' });
+    expect(dockBtn.textContent).toContain('18m');
+    await userEvent.click(dockBtn);
+    expect(onDockReveal).toHaveBeenCalledTimes(1);
+
+    // 展回完整小羊后，可点击绿点打开微看板，也可点击收边按钮缩回屏幕边缘。
+    rerender(
+      <PetStage
+        skin="bongo"
+        compactMode="pet"
+        expanded={false}
+        hasFocus={false}
+        isBreakRunning={false}
+        focusRemainingMin={null}
+        hydrationPending={false}
+        dndActive={false}
+        systemSleepy={false}
+        awayActive={false}
+        desktop={true}
+        edgePeekEnabled={true}
+        dockEdge="right"
+        dockMinimized={false}
+        hasBubble={false}
+        keyboardReaction={false}
+        activityTick={0}
+        animation="idle"
+        celebrating={false}
+        celebrateKey={0}
+        agentActivity={{ workingCount: 2, workingApps: ['Claude', 'Cursor'], workingItems: [] }}
+        hasBlocked={false}
+        todayCount={2}
+        lang="zh"
+        onError={vi.fn()}
+        onDockReveal={onDockReveal}
+        onDockCollapse={onDockCollapse}
+        onOpenLiveAgents={onOpenLiveAgents}
+        onPointerDown={vi.fn()}
+        onPointerMove={vi.fn()}
+        onClick={vi.fn()}
+      />,
+    );
+    await userEvent.click(screen.getByRole('button', { name: /2 个 Agent 运行中/ }));
+    expect(onOpenLiveAgents).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('button', { name: '吸附回屏幕边缘' })).toBeNull();
+  });
+
+  it('多 Agent 进行中微看板展示项目名并支持点击跳转', async () => {
+    const onFocus = vi.fn();
+    render(
+      <LiveAgentsCard
+        items={[
+          {
+            id: 'cli:cursor:1',
+            source: 'cursor',
+            app: 'Cursor',
+            project: 'Lamby',
+            title: '重构贴边小图标',
+            startedAtMs: Date.now() - 45_000,
+            terminalId: null,
+            appName: 'Cursor',
+            cwd: '/Users/demo/Lamby',
+          },
+        ]}
+        lang="zh"
+        onFocus={onFocus}
+        onClose={vi.fn()}
+      />,
+    );
+    expect(screen.getByText('进行中的 AI（1）')).toBeTruthy();
+    await userEvent.click(screen.getByRole('button', { name: /Lamby/ }));
+    expect(onFocus).toHaveBeenCalledWith(expect.objectContaining({ project: 'Lamby', appName: 'Cursor' }));
+  });
+
+  it('设置页支持 Cursor/OpenCode 接入与前台应用自动静默名单', async () => {
+    const send = vi.fn().mockResolvedValue(true);
+    const snapshot = previewSnapshot();
+    render(<SettingsPanel snapshot={snapshot} send={send} onSnapshot={vi.fn()} onError={vi.fn()} />);
+
+    await userEvent.click(screen.getByRole('tab', { name: '专注与健康' }));
+    await userEvent.click(screen.getByRole('button', { name: '+ OBS' }));
+    expect(send).toHaveBeenCalledWith({
+      op: 'save_settings',
+      settings: expect.objectContaining({ quietApps: ['OBS'] }),
+    });
+
+    await userEvent.click(screen.getByRole('tab', { name: 'AI 提醒' }));
+    expect(await screen.findByText('/mock/.cursor/hooks.json')).toBeTruthy();
+    expect(screen.getByText('/mock/.config/opencode/plugins/lamby-notify.js')).toBeTruthy();
+    expect(screen.getByLabelText(/零配置只读会话兜底/)).toBeTruthy();
   });
 });

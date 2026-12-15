@@ -4,8 +4,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import * as api from './lib/api';
-import type { Action, AgentActivity, AmbientSound, DockEdge, ExternalAlert, Language, Snapshot, View } from './lib/types';
-import { Pet, PetAgentMood, PetConfetti, type PetState } from './components/Pet';
+import type { Action, AgentActivity, AmbientSound, CustomSkin, DockEdge, ExternalAlert, HitRect, Language, Snapshot, TickState, View } from './lib/types';
+import { Pet, PetStage, type PetState } from './components/Pet';
 import { RoutinePanel } from './components/RoutinePanel';
 import { VocabularyPanel } from './components/VocabularyPanel';
 import { TaskPanel } from './components/TaskPanel';
@@ -13,10 +13,10 @@ import { FocusBar } from './components/FocusBar';
 import { SettingsPanel, type SettingsTab } from './components/SettingsPanel';
 import { OnboardingCard } from './components/OnboardingCard';
 import { AlertHistoryPanel } from './components/AlertHistoryPanel';
-import { useTypingReaction } from './lib/useTypingReaction';
-import { clock } from './lib/format';
+import { LiveAgentsCard } from './components/LiveAgentsCard';
+import { alertDuration, clock } from './lib/format';
 import { getSourceLabel, getViewLabel, tr } from './lib/i18n';
-import { playChime, stopAmbientSound, syncAmbientSound } from './lib/sound';
+import { playChime, playChimeDebounced, stopAmbientSound, syncAmbientSound } from './lib/sound';
 
 function alertHeading(alert: ExternalAlert, lang: Language): string {
   const label = getSourceLabel(lang, alert.source);
@@ -118,16 +118,18 @@ export default function App() {
   const [alerts, setAlerts] = useState<ExternalAlert[]>([]);
   const [alertIndex, setAlertIndex] = useState(0);
   const [alertHistory, setAlertHistory] = useState<ExternalAlert[]>([]);
-  const [agentActivity, setAgentActivity] = useState<AgentActivity>({ workingCount: 0, workingApps: [] });
+  const [agentActivity, setAgentActivity] = useState<AgentActivity>({ workingCount: 0, workingApps: [], workingItems: [] });
   const [celebrating, setCelebrating] = useState(false);
   const [celebrateKey, setCelebrateKey] = useState(0);
-  const [idleSleepy, setIdleSleepy] = useState(false);
   const [activityTick, setActivityTick] = useState(0);
   const [dockEdge, setDockEdge] = useState<DockEdge>(null);
-  const [petHovered, setPetHovered] = useState(false);
+  // 2026-12-15：贴边磁吸态默认收缩成小 Icon，点击展回完整小羊；同时支持点击绿点打开多 Agent 进行中微看板。
+  const [dockRevealed, setDockRevealed] = useState(false);
+  const [liveAgentsOpen, setLiveAgentsOpen] = useState(false);
+  const [customSkins, setCustomSkins] = useState<CustomSkin[]>([]);
   const lastAmbientKind = useRef<Exclude<AmbientSound, 'off'>>('rain');
-  const peekLeaveTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const shell = useRef<HTMLDivElement>(null);
+  const lastHitKey = useRef('');
   const actionLock = useRef(false);
   const seenAlerts = useRef(new Set<string>());
   const latestSnapshot = useRef<Snapshot | null>(null);
@@ -135,8 +137,8 @@ export default function App() {
   const animationTimeout = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const celebrateTimeout = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const reportError = useCallback((message: string) => setError(message.replace(/^Error: /, '')), []);
-  const typingState = useTypingReaction(snapshot?.settings.keyboardReaction ?? false, reportError);
-  const wakeUp = useCallback(() => { setIdleSleepy(false); setActivityTick(t => t + 1); }, []);
+  // 2026-12-14：打字动画与悬停探出已下沉至 PetStage / FocusPet，App 不再因每次敲键重渲染整页。
+  const wakeUp = useCallback(() => { setActivityTick(t => t + 1); }, []);
   const animate = useCallback((state: PetState, ms = 400) => { clearTimeout(animationTimeout.current); setAnimation(state); animationTimeout.current = setTimeout(() => setAnimation('idle'), ms); }, []);
   // 2026-12-04：统一任务完成庆祝入口，递增 celebrateKey 保证连续完成也能重新绽放撒花并保留充足视觉停留时长（2s，转眼也能看清）。
   const celebrate = useCallback((ms = 2000) => {
@@ -147,16 +149,6 @@ export default function App() {
     setCelebrateKey(k => k + 1);
     celebrateTimeout.current = setTimeout(() => setCelebrating(false), ms);
   }, []);
-
-  // 2026-12-03：连续 3 分钟无按键/交互且无专注与活跃 Agent 时，小羊自动进入敲键盘打瞌睡状态，任意交互立即唤醒。
-  useEffect(() => {
-    if (typingState !== 'idle' || expanded || Boolean(snapshot?.focus) || agentActivity.workingCount > 0 || alerts.some(a => a.status === 'blocked') || celebrating) {
-      setIdleSleepy(false);
-      return;
-    }
-    const timer = setTimeout(() => setIdleSleepy(true), 180_000);
-    return () => clearTimeout(timer);
-  }, [typingState, expanded, snapshot?.focus, agentActivity.workingCount, alerts, celebrating, activityTick]);
 
   useEffect(() => {
     latestSnapshot.current = snapshot;
@@ -206,21 +198,105 @@ export default function App() {
       }
       const cur = latestSnapshot.current;
       if (cur?.settings.soundEnabled && !cur.dndActive) {
-        playChime(fresh.some(a => a.status === 'blocked') ? 'blocked' : 'done');
+        // 2026-12-14：多 Agent 并发完成 3 秒提示音防抖，避免连环叮咚（紧急 blocked 不防抖）。
+        playChimeDebounced(fresh.some(a => a.status === 'blocked') ? 'blocked' : 'done');
       }
     }
   }, [animate, celebrate, wakeUp]);
+
+  const refreshSkins = useCallback(() => {
+    void api.listCustomSkins?.().then(list => setCustomSkins(list)).catch(() => {});
+  }, []);
+
+  // 2026-12-14：采集所有可见交互区域的精确命中矩形并上报 Rust，使透明空白区完全点击穿透。
+  const syncHitRegions = useCallback(() => {
+    if (!api.desktop) return;
+    const root = shell.current;
+    if (!root) return;
+    const passthrough = !expanded;
+    if (!passthrough) {
+      if (lastHitKey.current !== 'panel') {
+        lastHitKey.current = 'panel';
+        void api.setHitRegions?.([], false).catch(() => {});
+      }
+      return;
+    }
+    const rects: HitRect[] = [];
+    root.querySelectorAll<HTMLElement>('[data-hit-target]').forEach(el => {
+      const r = el.getBoundingClientRect();
+      if (r.width <= 0 || r.height <= 0) return;
+      if (el.dataset.hitTarget === 'pet') {
+        // 敲键盘小羊 PNG 四周有透明留白，适度内收点击热区，避免小羊身旁空白挡住背后内容点击。
+        const insetX = Math.round(r.width * 0.12);
+        const insetTop = Math.round(r.height * 0.1);
+        const insetBottom = Math.round(r.height * 0.04);
+        rects.push({
+          x: r.left + insetX,
+          y: r.top + insetTop,
+          width: Math.max(24, r.width - insetX * 2),
+          height: Math.max(24, r.height - insetTop - insetBottom),
+        });
+      } else {
+        rects.push({ x: r.left, y: r.top, width: r.width, height: r.height });
+      }
+    });
+    const key = rects.map(r => `${Math.round(r.x)},${Math.round(r.y)},${Math.round(r.width)},${Math.round(r.height)}`).join('|');
+    if (key !== lastHitKey.current) {
+      lastHitKey.current = key;
+      void api.setHitRegions?.(rects, true).catch(() => {});
+    }
+  }, [expanded]);
 
   const reload = useCallback(async () => { try { setSnapshot(await api.getSnapshot()); setError(''); } catch (e) { reportError(String(e)); } }, [reportError]);
   useEffect(() => {
     let disposed = false; const cleanup: (() => void)[] = [];
     async function subscribe<T>(name: string, handler: (value: T) => void) { const off = await api.onEvent<T>(name, handler); if (disposed) off(); else cleanup.push(off); }
     void Promise.all([
-      subscribe<Snapshot>('snapshot', setSnapshot), subscribe<string>('backend-error', reportError),
+      subscribe<Snapshot>('snapshot', setSnapshot),
+      // 2026-12-14：订阅高频轻量 tick-state 增量，原地更新计时与无感状态而不触发全量任务/词库反序列化。
+      subscribe<TickState>('tick-state', tick => {
+        if (disposed) return;
+        setSnapshot(prev => {
+          if (!prev) return prev;
+          const nextWeekly = prev.weeklyStats?.length
+            ? prev.weeklyStats.map(d => d.date === tick.today ? { ...d, focusSeconds: tick.todayFocusSeconds } : d)
+            : prev.weeklyStats;
+          return {
+            ...prev,
+            today: tick.today,
+            focus: tick.focus,
+            focusEndPrompt: tick.focusEndPrompt,
+            hydration: tick.hydration,
+            eyeCare: tick.eyeCare,
+            reminder: tick.reminder,
+            dndActive: tick.dndActive,
+            autoDndActive: tick.autoDndActive,
+            autoDndReason: tick.autoDndReason,
+            awayActive: tick.awayActive,
+            systemSleepy: tick.systemSleepy,
+            stats: { ...prev.stats, focusSeconds: tick.todayFocusSeconds },
+            weeklyStats: nextWeekly,
+            settings: prev.settings.dndMode === tick.dndMode && prev.settings.dndUntil === tick.dndUntil
+              ? prev.settings
+              : { ...prev.settings, dndMode: tick.dndMode, dndUntil: tick.dndUntil },
+          };
+        });
+      }),
+      subscribe<string>('backend-error', reportError),
       subscribe<ExternalAlert[]>('external-alerts', applyAlerts),
       subscribe<ExternalAlert[]>('external-alert-history', next => { if (!disposed) setAlertHistory(next); }),
-      subscribe<AgentActivity>('agent-activity', next => { if (!disposed) setAgentActivity(next); }),
-      subscribe<DockEdge>('dock-edge', edge => { if (!disposed) setDockEdge(edge); }),
+      subscribe<AgentActivity>('agent-activity', next => {
+        if (disposed) return;
+        setAgentActivity(next);
+        if (next.workingCount === 0) setLiveAgentsOpen(false);
+      }),
+      subscribe<DockEdge>('dock-edge', edge => {
+        if (disposed) return;
+        setDockEdge(prev => {
+          if (prev !== edge) setDockRevealed(false);
+          return edge;
+        });
+      }),
       subscribe<string>('hotkey-action', action => {
         if (disposed) return;
         wakeUp();
@@ -240,10 +316,11 @@ export default function App() {
         void api.getExternalAlertHistory?.().then(next => { if (!disposed) setAlertHistory(next); }).catch(() => {});
         void api.getAgentActivity?.().then(next => { if (!disposed) setAgentActivity(next); }).catch(() => {});
         void api.getDockEdge?.().then(edge => { if (!disposed) setDockEdge(edge); }).catch(() => {});
+        refreshSkins();
       }
     }).catch(e => reportError(String(e)));
-    return () => { disposed = true; cleanup.forEach(fn => fn()); clearTimeout(animationTimeout.current); clearTimeout(celebrateTimeout.current); clearTimeout(peekLeaveTimer.current); stopAmbientSound(); };
-  }, [reload, reportError, applyAlerts, wakeUp]);
+    return () => { disposed = true; cleanup.forEach(fn => fn()); clearTimeout(animationTimeout.current); clearTimeout(celebrateTimeout.current); stopAmbientSound(); };
+  }, [reload, reportError, applyAlerts, wakeUp, refreshSkins]);
 
   const loaded = snapshot !== null;
   useEffect(() => {
@@ -252,9 +329,14 @@ export default function App() {
     const observer = new ResizeObserver(() => { cancelAnimationFrame(handle); handle = requestAnimationFrame(() => {
       const rect = node.getBoundingClientRect(); const width = Math.ceil(rect.width); const height = Math.ceil(rect.height);
       const key = `${width}:${height}`; if (previous !== key) { previous = key; void api.layout(width, height).catch(e => reportError(String(e))); }
+      syncHitRegions();
     }); }); observer.observe(node); return () => { observer.disconnect(); cancelAnimationFrame(handle); };
-  }, [loaded, reportError]);
-  useEffect(() => { const escape = (e: KeyboardEvent) => { if (e.key === 'Escape') { setExpanded(false); setSettingsOpen(false); setHistoryOpen(false); } }; window.addEventListener('keydown', escape); return () => window.removeEventListener('keydown', escape); }, []);
+  }, [loaded, reportError, syncHitRegions]);
+  useEffect(() => {
+    const frame = requestAnimationFrame(() => syncHitRegions());
+    return () => cancelAnimationFrame(frame);
+  }, [syncHitRegions, expanded, showFocus, alerts.length, snapshot?.focus?.phase, snapshot?.focusEndPrompt, snapshot?.hydration.pending, snapshot?.eyeCare?.pending, snapshot?.reminder?.id, error, dockEdge, dockRevealed, liveAgentsOpen]);
+  useEffect(() => { const escape = (e: KeyboardEvent) => { if (e.key === 'Escape') { setExpanded(false); setSettingsOpen(false); setHistoryOpen(false); setLiveAgentsOpen(false); setDockRevealed(false); } }; window.addEventListener('keydown', escape); return () => window.removeEventListener('keydown', escape); }, []);
   const send = useCallback(async (action: Action): Promise<boolean> => {
     if (actionLock.current) return false; actionLock.current = true; setBusy(true);
     const prev = latestSnapshot.current;
@@ -281,7 +363,8 @@ export default function App() {
   function beginDrag(e: React.PointerEvent) { if (e.button === 0) pointer.current = { x: e.screenX, y: e.screenY, dragged: false }; }
   function moveDrag(e: React.PointerEvent) { const p = pointer.current; if (!p || !api.desktop || p.dragged || !e.buttons) return; if (Math.hypot(e.screenX - p.x, e.screenY - p.y) > 4) { p.dragged = true; void getCurrentWindow().startDragging().catch(e => reportError(String(e))); } }
   function consumeDragged() { const dragged = Boolean(pointer.current?.dragged); pointer.current = null; return dragged; }
-  function petClick() { if (consumeDragged()) return; wakeUp(); setExpanded(v => !v); setSettingsOpen(false); setHistoryOpen(false); }
+  function petClick() { if (consumeDragged()) return; wakeUp(); setLiveAgentsOpen(false); setExpanded(v => { if (v) setDockRevealed(false); return !v; }); setSettingsOpen(false); setHistoryOpen(false); }
+  function dockRevealClick() { if (consumeDragged()) return; wakeUp(); setDockRevealed(true); }
 
   if (!snapshot) return <div className="app-shell loading-shell" ref={shell}><div className="connection-card"><Pet skin="pixel" size={48} /><strong>羊小隅 · Lamby</strong><p>{error || '小羊正在整理你的事情…'}</p>{error && <button className="btn-sage" onClick={() => void reload()}>重新连接</button>}</div></div>;
   const s = snapshot;
@@ -297,56 +380,87 @@ export default function App() {
   const currentAlert = showBlockedOverHydration ? urgentBlockedAlert : selectedAlert;
   const showHydrationBubble = Boolean(!s.focusEndPrompt && !showBlockedOverHydration && s.hydration.pending && !s.dndActive);
   const showExternalBubble = Boolean(!s.focusEndPrompt && !showHydrationBubble && currentAlert && (!s.dndActive || currentAlert.status === 'blocked'));
-  const showReminderBubble = Boolean(!s.focusEndPrompt && !showHydrationBubble && !showExternalBubble && s.reminder && !s.dndActive);
+  const showEyeCareBubble = Boolean(!s.focusEndPrompt && !showHydrationBubble && !showExternalBubble && s.eyeCare?.pending && !s.dndActive);
+  const showReminderBubble = Boolean(!s.focusEndPrompt && !showHydrationBubble && !showExternalBubble && !showEyeCareBubble && s.reminder && !s.dndActive);
 
-  // 2026-12-07：桌面端优先采用后端零权限系统空闲状态（避免未授权输入监控时在其他软件敲字误打瞌睡），单测/浏览器回退到本地 3 分钟计时。
-  const effectiveSleepy = !expanded && !s.focus && agentActivity.workingCount === 0 && !alerts.some(a => a.status === 'blocked') && !celebrating && typingState === 'idle'
-    && (api.desktop ? s.systemSleepy : (s.systemSleepy || idleSleepy));
-
-  // 2026-12-03：打字敲击最高优先；完成庆祝切换独立举蹄欢呼帧；默认与免打扰均保持清醒待机，仅连续 3 分钟无交互才自然打瞌睡。
-  const petState: PetState = typingState !== 'idle'
-    ? typingState
-    : celebrating
-      ? 'celebrate'
-      : animation !== 'idle'
-        ? animation
-        : s.hydration.pending && !s.dndActive
-          ? 'cup'
-          : effectiveSleepy
-            ? 'sleepy'
-            : 'idle';
   const skin = s.settings.skin;
   const compactMode = s.settings.compactMode === 'capsule' && !expanded ? 'capsule' : 'pet';
-  const alertMeta = currentAlert ? [currentAlert.context?.trim(), clock(currentAlert.createdAt)].filter(Boolean).join(' · ') : '';
+  const alertMeta = currentAlert
+    ? [
+        currentAlert.context?.trim(),
+        currentAlert.durationSecs ? `${tr(lang, '耗时 ', '')}${alertDuration(currentAlert.durationSecs)}` : '',
+        clock(currentAlert.createdAt),
+      ].filter(Boolean).join(' · ')
+    : '';
   const openSettings = (tab: SettingsTab = 'appearance') => { setExpanded(true); setHistoryOpen(false); setSettingsTab(tab); setSettingsOpen(true); };
   const activeAlertPos = currentAlert ? Math.max(0, alerts.findIndex(a => a.id === currentAlert.id)) : 0;
   const showOnboarding = !s.settings.onboardingDone && !settingsOpen && !historyOpen;
-  // 2026-12-07：贴边半隐判定——仅在收起、贴边、无提醒且未悬停/未打字时轻柔退回屏边探头。
-  const peekingEdge: DockEdge = s.settings.edgePeek
+  const hasBlockedAlert = alerts.some(a => a.status === 'blocked');
+  const liveWorkingItems = agentActivity.workingItems ?? [];
+  const showLiveAgentsCard = Boolean(liveAgentsOpen && !expanded && liveWorkingItems.length > 0);
+  const hasAnyBubble = Boolean(showHydrationBubble || showExternalBubble || showEyeCareBubble || showReminderBubble || s.focusEndPrompt || showLiveAgentsCard);
+  const isBreakRunning = Boolean(s.focus && s.focus.kind === 'break' && s.focus.phase === 'running');
+  const focusRemainingMin = s.focus && s.focus.phase === 'running'
+    ? Math.max(1, Math.ceil((s.focus.plannedSeconds - s.focus.elapsedSeconds) / 60))
+    : null;
+  // 2026-12-15：当开启贴边磁吸、靠屏幕左/右/顶边缘且未展开面板/气泡/临时展回时，缩为腾讯电脑管家式极简贴边小 Icon。
+  const dockMinimized = Boolean(
+    s.settings.edgePeek
     && dockEdge
     && !expanded
     && !activeFocus
-    && !petHovered
-    && typingState === 'idle'
+    && !dockRevealed
+    && !hasAnyBubble
     && !celebrating
-    && !showHydrationBubble
-    && !showExternalBubble
-    && !showReminderBubble
-    && !s.focusEndPrompt
-    ? dockEdge
-    : null;
+    && !error,
+  );
   const dndAutoReasonText = s.autoDndReason === 'mic'
     ? tr(lang, '检测到麦克风通话/会议中', 'Microphone / meeting detected')
-    : tr(lang, '检测到全屏演示/投屏中', 'Presentation / full-screen detected');
+    : s.autoDndReason?.startsWith('app:')
+      ? tr(lang, `前台静默应用：${s.autoDndReason.slice(4)}`, `Quiet app: ${s.autoDndReason.slice(4)}`)
+      : tr(lang, '检测到全屏演示/投屏中', 'Presentation / full-screen detected');
+
+  // 2026-12-14：构造悬停一句话状态摘要，让用户随时清楚小羊当前为何处于专注/免打扰/瞌睡/待机态。
+  const statusSummary = (() => {
+    if (s.focus && s.focus.phase === 'running') {
+      const remMins = Math.max(1, Math.ceil((s.focus.plannedSeconds - s.focus.elapsedSeconds) / 60));
+      return s.focus.kind === 'break'
+        ? tr(lang, `休息中 · 约剩 ${remMins}m`, `On break · ~${remMins}m left`)
+        : tr(lang, `专注中 · 约剩 ${remMins}m`, `Focusing · ~${remMins}m left`);
+    }
+    if (s.dndActive) {
+      return s.autoDndActive && s.settings.dndMode === 'off'
+        ? `${tr(lang, '自动免打扰：', 'Auto-DND: ')}${dndAutoReasonText}`
+        : tr(lang, '会议免打扰中（已静音提醒）', 'DND active (reminders muted)');
+    }
+    if (hasBlockedAlert) {
+      return tr(lang, '有 AI Agent 等待审批确认', 'AI Agent waiting for approval');
+    }
+    if (agentActivity.workingCount > 0) {
+      const apps = agentActivity.workingApps.join(' · ');
+      return lang === 'en'
+        ? `${agentActivity.workingCount} agent${agentActivity.workingCount > 1 ? 's' : ''} working${apps ? `: ${apps}` : ''}`
+        : `${agentActivity.workingCount} 个 Agent 运行中${apps ? `：${apps}` : ''}`;
+    }
+    if (s.awayActive) return tr(lang, '离开工位中（已暂停动画与提醒）', 'Away (animations & alerts paused)');
+    if (s.systemSleepy) return tr(lang, '打瞌睡中', 'Dozing off');
+    if (s.settings.hydrationEnabled && !s.hydration.paused && s.hydration.nextAt) {
+      return tr(lang, `下次喝水 ${clock(s.hydration.nextAt)}`, `Next water ${clock(s.hydration.nextAt)}`);
+    }
+    return '';
+  })();
+
+  const todayAiDoneCount = alertHistory.filter(a => a.status === 'done' && a.createdAt.slice(0, 10) === s.today).length;
+  const compactPetShell = !expanded && !activeFocus && !hasAnyBubble && !error && !celebrating && !s.focus;
   const toggleFocusAmbient = () => {
     const nextSound: AmbientSound = s.settings.ambientSound === 'off' ? lastAmbientKind.current : 'off';
     void send({ op: 'save_settings', settings: { ...s.settings, ambientSound: nextSound } });
   };
 
-  return <div className={`app-shell skin-${skin} mode-${compactMode} ${api.preview ? 'browser-preview' : ''}`} ref={shell} onContextMenu={e => { e.preventDefault(); openSettings(); }}>
+  return <div className={`app-shell skin-${skin === 'pixel' ? 'pixel' : 'bongo'} mode-${compactMode} ${dockEdge ? `edge-anchor-${dockEdge}` : ''} ${dockMinimized && dockEdge ? `edge-docked dock-${dockEdge}` : compactPetShell ? 'compact-pet' : ''} ${s.awayActive ? 'away-paused' : ''} ${api.preview ? 'browser-preview' : ''}`} ref={shell} onContextMenu={e => { e.preventDefault(); openSettings(); }}>
     {api.preview && <div className="preview-label">{tr(lang, '只读外观预览 · 数据操作请在桌面端使用', 'Read-only preview · Use desktop app to save')}</div>}
-    {error && <div className="error-banner" role="alert"><span>{error}</span><button className="icon-btn" aria-label={tr(lang, '关闭提示', 'Dismiss error')} onClick={() => setError('')}>×</button></div>}
-    {s.focusEndPrompt && !inlineFocusEndPrompt && <div className="pet-bubble external-alert-bubble blocked focus-end-bubble" role="alert">
+    {error && <div className="error-banner" data-hit-target="box" role="alert"><span>{error}</span><button className="icon-btn" aria-label={tr(lang, '关闭提示', 'Dismiss error')} onClick={() => setError('')}>×</button></div>}
+    {s.focusEndPrompt && !inlineFocusEndPrompt && <div className="pet-bubble external-alert-bubble blocked focus-end-bubble" data-hit-target="box" role="alert">
       <div className="alert-head">
         <span className="alert-source blocked">{tr(lang, '专注结束', 'Focus Done')}</span>
         <strong className="alert-title">
@@ -363,8 +477,8 @@ export default function App() {
       </div>
       <BubbleTrail status="blocked" />
     </div>}
-    {showHydrationBubble && <div className="pet-bubble" role="status"><span>{tr(lang, '喝口水吧', 'Time for water')}</span><button className="btn-sage" disabled={busy} onClick={() => void send({ op: 'confirm_drink' })}>{tr(lang, '喝过啦', 'Done')}</button><button className="btn-ghost" disabled={busy} onClick={() => void send({ op: 'snooze_drink' })}>{tr(lang, '稍后', 'Later')}</button><BubbleTrail /></div>}
-    {showExternalBubble && currentAlert && <div className={`pet-bubble external-alert-bubble ${currentAlert.status}`} role="status">
+    {showHydrationBubble && <div className="pet-bubble" data-hit-target="box" role="status"><span>{tr(lang, '喝口水吧', 'Time for water')}</span><button className="btn-sage" disabled={busy} onClick={() => void send({ op: 'confirm_drink' })}>{tr(lang, '喝过啦', 'Done')}</button><button className="btn-ghost" disabled={busy} onClick={() => void send({ op: 'snooze_drink' })}>{tr(lang, '稍后', 'Later')}</button><BubbleTrail /></div>}
+    {showExternalBubble && currentAlert && <div className={`pet-bubble external-alert-bubble ${currentAlert.status}`} data-hit-target="box" role="status">
       <div className="alert-head">
         <span className={`alert-source ${currentAlert.status}`}>{getSourceLabel(lang, currentAlert.source)}</span>
         <strong className="alert-title">{alertHeading(currentAlert, lang)}</strong>
@@ -379,22 +493,83 @@ export default function App() {
         {alertMeta ? <span className="alert-meta">{alertMeta}</span> : <span />}
         <div className="alert-actions">
           {alerts.length > 1 && <button type="button" className="text-button alert-clear-all" disabled={busy} onClick={() => void api.dismissAllExternalAlerts?.().then(applyAlerts).catch(e => reportError(String(e)))}>{tr(lang, '全部已读', 'Clear all')}</button>}
-          {currentAlert.terminalId && <button type="button" className="btn-sage" disabled={busy} onClick={() => void api.focusExternalAlert(currentAlert.id, currentAlert.terminalId!).then(applyAlerts).catch(e => reportError(String(e)))}>{tr(lang, '去看看', 'Open')}</button>}
+          {(currentAlert.terminalId || currentAlert.appName) && <button type="button" className="btn-sage" disabled={busy} onClick={() => void api.focusExternalAlert(currentAlert.id, currentAlert.terminalId, currentAlert.appName, currentAlert.cwd).then(applyAlerts).catch(e => reportError(String(e)))}>{tr(lang, '去看看', 'Open')}</button>}
           <button type="button" className="btn-ghost" disabled={busy} onClick={() => void api.dismissExternalAlert(currentAlert.id).then(applyAlerts).catch(e => reportError(String(e)))}>{tr(lang, '知道了', 'Got it')}</button>
         </div>
       </div>
       <BubbleTrail status={currentAlert.status} />
     </div>}
-    {showReminderBubble && s.reminder && <div className="pet-bubble reminder-bubble" role="status"><span>{s.reminder.title}</span><div><button className="btn-sage" disabled={busy} onClick={async () => { const kind = s.reminder?.kind; const nextSection: Section = kind === 'vocabulary' && s.settings.showVocabulary ? 'words' : 'tasks'; if (await send({ op: 'dismiss_reminder', snooze: false })) { setSection(nextSection); if (nextSection === 'tasks') setTaskView(kind === 'task_upcoming' && s.settings.showAnniversaries ? 'upcoming' : 'today'); setExpanded(true); setSettingsOpen(false); setHistoryOpen(false); } }}>{tr(lang, '去看看', 'View')}</button><button className="btn-ghost" disabled={busy} onClick={() => void send({ op: 'dismiss_reminder', snooze: true })}>{tr(lang, '稍后', 'Later')}</button><button className="icon-btn" aria-label={tr(lang, '忽略这次提醒', 'Dismiss reminder')} disabled={busy} onClick={() => void send({ op: 'dismiss_reminder', snooze: false })}>×</button></div><BubbleTrail /></div>}
-    {activeFocus && s.focus ? <FocusBar focus={s.focus} focusEndPrompt={s.focusEndPrompt} skin={skin} lang={lang} defaultFocusEndAction={s.settings.focusEndAction} typingState={typingState} celebrating={celebrating} celebrateKey={celebrateKey} ambientSound={s.settings.ambientSound} dndActive={s.dndActive} onToggleAmbient={toggleFocusAmbient} send={send} busy={busy} onOpen={() => { if (!consumeDragged()) setExpanded(true); }} onDragStart={beginDrag} onDragMove={moveDrag} /> : <div
-      className={`pet-wrapper ${peekingEdge ? `edge-peek peek-${peekingEdge}` : ''}`}
-      onPointerEnter={() => { clearTimeout(peekLeaveTimer.current); setPetHovered(true); }}
-      onPointerLeave={() => { clearTimeout(peekLeaveTimer.current); peekLeaveTimer.current = setTimeout(() => setPetHovered(false), 1100); }}
-    >
-      {s.settings.compactMode === 'capsule' && !expanded ? <button className="lamby-collapsed" onPointerDown={beginDrag} onPointerMove={moveDrag} onClick={petClick} aria-label={tr(lang, '展开待办', 'Expand tasks')} title={tr(lang, '点击展开 · 按住拖动 · 右键设置', 'Click to expand · Drag to move · Right-click for settings')}><span className="capsule-pet-slot"><Pet skin={skin} state={petState} size={skin === 'pixel' ? 28 : 30} />{celebrating && <PetConfetti burstKey={celebrateKey} compact />}</span><span className="capsule-label">{s.dndActive ? tr(lang, '免打扰', 'Muted') : tr(lang, '待办', 'Tasks')}</span><span className="badge-count">{s.views.today.length}</span></button> : <button className={`pet-sprite-btn ${skin === 'bongo' ? 'bongo-button' : ''}`} onPointerDown={beginDrag} onPointerMove={moveDrag} onClick={petClick} aria-label={tr(lang, '小羊：展开或收起待办', 'Lamby: toggle panel')} title={tr(lang, '点击展开 · 按住拖动 · 右键设置', 'Click to expand · Drag to move · Right-click for settings')}><Pet skin={skin} state={petState} size={skin === 'pixel' ? 52 : 128} /><PetAgentMood activity={agentActivity} hasBlocked={alerts.some(a => a.status === 'blocked')} celebrating={celebrating} celebrateKey={celebrateKey} dndActive={s.dndActive} sleepy={petState === 'sleepy'} lang={lang} /></button>}
-    </div>}
-    {!expanded && !activeFocus && s.focus && <button className="focus-return btn-ghost" onClick={() => setShowFocus(true)}>{tr(lang, '回到计时', 'Show timer')}</button>}
-    {activeFocus && <button className="focus-return btn-ghost" onClick={() => setShowFocus(false)}>{tr(lang, '收起计时', 'Hide timer')}</button>}
-    {expanded && <section className="lamby-panel" aria-label={tr(lang, '羊小隅待办面板', 'Lamby panel')}><header className="panel-header" title={tr(lang, '按住拖动窗口', 'Drag to move window')} onPointerDown={e => { if (!(e.target as HTMLElement).closest('button')) beginDrag(e); }} onPointerMove={moveDrag}><div className="brand-group"><span className="brand-title">{lang === 'en' ? 'Lamby' : '羊小隅'}</span><span className="brand-sub">{lang === 'en' ? '羊小隅' : 'Lamby'}</span></div><div className="window-actions"><button type="button" className={`icon-btn ${s.dndActive ? 'active dnd-on' : ''}`} aria-label={s.dndActive ? tr(lang, '关闭免打扰', 'Disable Do Not Disturb') : tr(lang, '开启 1 小时免打扰', 'Mute alerts for 1 hour')} title={s.autoDndActive && s.settings.dndMode === 'off' ? `${tr(lang, '自动免打扰中：', 'Auto-DND: ')}${dndAutoReasonText}` : s.dndActive ? tr(lang, '免打扰中（已静音）· 点击关闭', 'Muted (DND) · Click to resume') : tr(lang, '会议免打扰（静音提醒 1 小时）', 'Meeting DND (mute alerts 1h)')} disabled={busy} onClick={() => void send({ op: 'set_dnd', mode: s.settings.dndMode !== 'off' ? 'off' : '1h' })}>🌙</button><button type="button" className={`icon-btn ${historyOpen ? 'active' : ''}`} aria-label={historyOpen ? tr(lang, '返回待办', 'Back to tasks') : tr(lang, 'AI 动态记录', 'AI alert history')} title={tr(lang, 'AI 动态与外部提醒记录', 'AI agent & external alert history')} onClick={() => { setSettingsOpen(false); setHistoryOpen(v => !v); }}>🫧{alertHistory.length > 0 && <span className="header-dot" aria-hidden="true" />}</button><button className="mode-switch-pill" title={tr(lang, '切换桌宠 / 胶囊', 'Switch Pet / Capsule')} onClick={async () => { if (await send({ op: 'save_settings', settings: { ...s.settings, compactMode: s.settings.compactMode === 'pet' ? 'capsule' : 'pet' } })) { setExpanded(false); setSettingsOpen(false); setHistoryOpen(false); } }}>{s.settings.compactMode === 'pet' ? tr(lang, '切换胶囊', 'Capsule') : tr(lang, '切换桌宠', 'Pet')}</button><button className={`icon-btn ${settingsOpen ? 'active' : ''}`} aria-label={settingsOpen ? tr(lang, '返回待办', 'Back to tasks') : tr(lang, '打开设置', 'Open settings')} title={settingsOpen ? tr(lang, '返回待办', 'Back to tasks') : tr(lang, '设置与切换小羊', 'Settings & skins')} onClick={() => { setHistoryOpen(false); setSettingsOpen(v => !v); }}>{settingsOpen ? '←' : '⚙'}</button><button className="icon-btn" aria-label={tr(lang, '收起面板', 'Collapse panel')} onClick={() => { setExpanded(false); setSettingsOpen(false); setHistoryOpen(false); }}>×</button></div></header>{showOnboarding ? <OnboardingCard snapshot={s} send={send} onError={reportError} /> : settingsOpen ? <SettingsPanel snapshot={s} send={send} onSnapshot={setSnapshot} onError={reportError} initialTab={settingsTab} /> : historyOpen ? <AlertHistoryPanel history={alertHistory} today={s.today} lang={lang} busy={busy} onBack={() => setHistoryOpen(false)} onFocus={item => { if (item.terminalId) void api.focusExternalAlert(item.id, item.terminalId).then(applyAlerts).catch(e => reportError(String(e))); }} onClear={() => void api.clearExternalAlertHistory?.().then(setAlertHistory).catch(e => reportError(String(e)))} onOpenIntegrations={() => openSettings('ai')} /> : <><TaskNavigation section={section} view={taskView} lang={lang} showRoutines={s.settings.showRoutines} showVocabulary={s.settings.showVocabulary} showAnniversaries={s.settings.showAnniversaries} onSectionChange={setSection} onViewChange={setTaskView} />{section === 'tasks' ? <TaskPanel key={taskView} view={taskView} onViewChange={setTaskView} snapshot={s} send={send} busy={busy} onFocus={() => { setExpanded(false); setShowFocus(true); }} /> : section === 'routines' ? <RoutinePanel snapshot={s} send={send} busy={busy} /> : <VocabularyPanel snapshot={s} send={send} busy={busy} onError={reportError} />}</>}</section>}
+    {showLiveAgentsCard && (
+      <LiveAgentsCard
+        items={liveWorkingItems}
+        lang={lang}
+        onFocus={item => void api.focusWorkingAgent?.(item.terminalId, item.appName, item.cwd).catch(e => reportError(String(e)))}
+        onClose={() => setLiveAgentsOpen(false)}
+      />
+    )}
+    {showEyeCareBubble && <div className="pet-bubble" data-hit-target="box" role="status"><span>{tr(lang, '远眺 20 秒，护护眼', 'Look 20ft away for 20s')}</span><button className="btn-sage" disabled={busy} onClick={() => void send({ op: 'confirm_eye_care' })}>{tr(lang, '远眺好啦', 'Done')}</button><button className="btn-ghost" disabled={busy} onClick={() => void send({ op: 'snooze_eye_care' })}>{tr(lang, '稍后', 'Later')}</button><BubbleTrail /></div>}
+    {showReminderBubble && s.reminder && <div className="pet-bubble reminder-bubble" data-hit-target="box" role="status"><span>{s.reminder.title}</span><div><button className="btn-sage" disabled={busy} onClick={async () => { const kind = s.reminder?.kind; const nextSection: Section = kind === 'vocabulary' && s.settings.showVocabulary ? 'words' : 'tasks'; if (await send({ op: 'dismiss_reminder', snooze: false })) { setSection(nextSection); if (nextSection === 'tasks') setTaskView(kind === 'task_upcoming' && s.settings.showAnniversaries ? 'upcoming' : 'today'); setExpanded(true); setSettingsOpen(false); setHistoryOpen(false); } }}>{tr(lang, '去看看', 'View')}</button><button className="btn-ghost" disabled={busy} onClick={() => void send({ op: 'dismiss_reminder', snooze: true })}>{tr(lang, '稍后', 'Later')}</button><button className="icon-btn" aria-label={tr(lang, '忽略这次提醒', 'Dismiss reminder')} disabled={busy} onClick={() => void send({ op: 'dismiss_reminder', snooze: false })}>×</button></div><BubbleTrail /></div>}
+    {activeFocus && s.focus ? (
+      <FocusBar
+        focus={s.focus}
+        focusEndPrompt={s.focusEndPrompt}
+        skin={skin}
+        customSkins={customSkins}
+        lang={lang}
+        defaultFocusEndAction={s.settings.focusEndAction}
+        keyboardReaction={s.settings.keyboardReaction}
+        onError={reportError}
+        celebrating={celebrating}
+        celebrateKey={celebrateKey}
+        ambientSound={s.settings.ambientSound}
+        dndActive={s.dndActive}
+        onToggleAmbient={toggleFocusAmbient}
+        send={send}
+        busy={busy}
+        onOpen={() => { if (!consumeDragged()) setExpanded(true); }}
+        onDragStart={beginDrag}
+        onDragMove={moveDrag}
+      />
+    ) : (
+      <PetStage
+        skin={skin}
+        customSkins={customSkins}
+        compactMode={compactMode}
+        expanded={expanded}
+        hasFocus={Boolean(s.focus)}
+        isBreakRunning={isBreakRunning}
+        focusRemainingMin={focusRemainingMin}
+        hydrationPending={s.hydration.pending}
+        dndActive={s.dndActive}
+        systemSleepy={s.systemSleepy}
+        awayActive={s.awayActive}
+        desktop={api.desktop}
+        edgePeekEnabled={s.settings.edgePeek}
+        dockEdge={dockEdge}
+        dockMinimized={dockMinimized}
+        hasBubble={hasAnyBubble}
+        keyboardReaction={s.settings.keyboardReaction}
+        activityTick={activityTick}
+        animation={animation}
+        celebrating={celebrating}
+        celebrateKey={celebrateKey}
+        agentActivity={agentActivity}
+        hasBlocked={hasBlockedAlert}
+        todayCount={s.views.today.length}
+        statusSummary={statusSummary}
+        lang={lang}
+        onError={reportError}
+        onHitRegionChange={syncHitRegions}
+        onDockReveal={dockRevealClick}
+        onDockCollapse={() => { setLiveAgentsOpen(false); setDockRevealed(false); }}
+        onOpenLiveAgents={liveWorkingItems.length > 0 ? () => setLiveAgentsOpen(v => !v) : undefined}
+        onPointerDown={beginDrag}
+        onPointerMove={moveDrag}
+        onClick={petClick}
+      />
+    )}
+    {!expanded && !activeFocus && !dockMinimized && s.focus && <button className="focus-return btn-ghost" data-hit-target="box" onClick={() => setShowFocus(true)}>{tr(lang, '回到计时', 'Show timer')}</button>}
+    {activeFocus && <button className="focus-return btn-ghost" data-hit-target="box" onClick={() => setShowFocus(false)}>{tr(lang, '收起计时', 'Hide timer')}</button>}
+    {expanded && <section className="lamby-panel" aria-label={tr(lang, '羊小隅待办面板', 'Lamby panel')}><header className="panel-header" title={tr(lang, '按住拖动窗口', 'Drag to move window')} onPointerDown={e => { if (!(e.target as HTMLElement).closest('button')) beginDrag(e); }} onPointerMove={moveDrag}><div className="brand-group"><span className="brand-title">{lang === 'en' ? 'Lamby' : '羊小隅'}</span><span className="brand-sub">{lang === 'en' ? '羊小隅' : 'Lamby'}</span></div><div className="window-actions"><button type="button" className={`icon-btn ${s.dndActive ? 'active dnd-on' : ''}`} aria-label={s.dndActive ? tr(lang, '关闭免打扰', 'Disable Do Not Disturb') : tr(lang, '开启 1 小时免打扰', 'Mute alerts for 1 hour')} title={s.autoDndActive && s.settings.dndMode === 'off' ? `${tr(lang, '自动免打扰中：', 'Auto-DND: ')}${dndAutoReasonText}` : s.dndActive ? tr(lang, '免打扰中（已静音）· 点击关闭', 'Muted (DND) · Click to resume') : tr(lang, '会议免打扰（静音提醒 1 小时）', 'Meeting DND (mute alerts 1h)')} disabled={busy} onClick={() => void send({ op: 'set_dnd', mode: s.settings.dndMode !== 'off' ? 'off' : '1h' })}>🌙</button><button type="button" className={`icon-btn ${historyOpen ? 'active' : ''}`} aria-label={historyOpen ? tr(lang, '返回待办', 'Back to tasks') : tr(lang, 'AI 动态记录', 'AI alert history')} title={tr(lang, 'AI 动态与外部提醒记录', 'AI agent & external alert history')} onClick={() => { setSettingsOpen(false); setHistoryOpen(v => !v); }}>🫧{alertHistory.length > 0 && <span className="header-dot" aria-hidden="true" />}</button><button className="mode-switch-pill" title={tr(lang, '切换桌宠 / 胶囊', 'Switch Pet / Capsule')} onClick={async () => { if (await send({ op: 'save_settings', settings: { ...s.settings, compactMode: s.settings.compactMode === 'pet' ? 'capsule' : 'pet' } })) { setExpanded(false); setSettingsOpen(false); setHistoryOpen(false); } }}>{s.settings.compactMode === 'pet' ? tr(lang, '切换胶囊', 'Capsule') : tr(lang, '切换桌宠', 'Pet')}</button><button className={`icon-btn ${settingsOpen ? 'active' : ''}`} aria-label={settingsOpen ? tr(lang, '返回待办', 'Back to tasks') : tr(lang, '打开设置', 'Open settings')} title={settingsOpen ? tr(lang, '返回待办', 'Back to tasks') : tr(lang, '设置与切换小羊', 'Settings & skins')} onClick={() => { setHistoryOpen(false); setSettingsOpen(v => !v); }}>{settingsOpen ? '←' : '⚙'}</button><button className="icon-btn" aria-label={tr(lang, '收起面板', 'Collapse panel')} onClick={() => { setExpanded(false); setSettingsOpen(false); setHistoryOpen(false); setDockRevealed(false); }}>×</button></div></header>{showOnboarding ? <OnboardingCard snapshot={s} send={send} onError={reportError} /> : settingsOpen ? <SettingsPanel snapshot={s} customSkins={customSkins} onRefreshSkins={refreshSkins} send={send} onSnapshot={setSnapshot} onError={reportError} initialTab={settingsTab} /> : historyOpen ? <AlertHistoryPanel history={alertHistory} today={s.today} lang={lang} busy={busy} onBack={() => setHistoryOpen(false)} onFocus={item => { if (item.terminalId || item.appName) void api.focusExternalAlert(item.id, item.terminalId, item.appName, item.cwd).then(applyAlerts).catch(e => reportError(String(e))); }} onClear={() => void api.clearExternalAlertHistory?.().then(setAlertHistory).catch(e => reportError(String(e)))} onOpenIntegrations={() => openSettings('ai')} /> : <><TaskNavigation section={section} view={taskView} lang={lang} showRoutines={s.settings.showRoutines} showVocabulary={s.settings.showVocabulary} showAnniversaries={s.settings.showAnniversaries} onSectionChange={setSection} onViewChange={setTaskView} />{section === 'tasks' ? <TaskPanel key={taskView} view={taskView} onViewChange={setTaskView} snapshot={s} todayAiDoneCount={todayAiDoneCount} send={send} busy={busy} onFocus={() => { setExpanded(false); setShowFocus(true); }} /> : section === 'routines' ? <RoutinePanel snapshot={s} send={send} busy={busy} /> : <VocabularyPanel snapshot={s} send={send} busy={busy} onError={reportError} />}</>}</section>}
   </div>;
 }

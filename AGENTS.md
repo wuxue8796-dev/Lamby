@@ -1,6 +1,6 @@
 # Lamby 开发约定
 
-更新日期：2026-12-07。
+更新日期：2026-12-15。
 
 ## 产品与技术
 - 沿用柔和鼠尾草绿与奶白色系、克制布局与现有小羊素材。
@@ -21,12 +21,13 @@
 ## 单一取值入口清单
 | 语义 | 入口 |
 | --- | --- |
-| 普通任务与日期视图 | src-tauri/src/store.rs |
+| 普通任务、日期视图、护眼提醒、近 7 天统计与高频 TickState | src-tauri/src/store.rs（models.rs / backup.rs） |
 | 固定计划、版本、每日实例 | src-tauri/src/routines.rs |
 | 词条归一化、复习间隔与进度 | src-tauri/src/vocabulary.rs |
-| 扩展备份合并与提醒队列 | src-tauri/src/features.rs |
-| 外部任务提醒、路径探测与钩子接入（Herdr/Codex/Gemini/Claude/CLI） | src-tauri/src/integrations.rs |
-| 系统无感传感（零权限离开工位检测、自动会议/演示免打扰状态机） | src-tauri/src/presence.rs |
+| 扩展备份合并、提醒队列与 30 天 notice 清理 | src-tauri/src/features.rs |
+| 外部任务提醒、路径探测、钩子接入与只读会话兜底（Herdr/Claude/Cursor/OpenCode/Codex/Gemini/CLI） | src-tauri/src/integrations.rs（hooks.rs / herdr.rs / passive.rs / notify_script.py） |
+| 桌面窗口、三边磁吸与透明区点击穿透、自定义皮肤包（含 .zip 导入）、菜单栏态与诊断 | src-tauri/src/desktop.rs（window.rs / watcher.rs / skins.rs） |
+| 系统无感传感（零权限离开工位检测、前台应用静默与自动会议/演示免打扰状态机） | src-tauri/src/presence.rs |
 | 零权限全局快捷键（macOS Carbon / Windows RegisterHotKey） | src-tauri/src/hotkeys.rs |
 | 开机自启配置（LaunchAgents / Windows 启动项） | src-tauri/src/autostart.rs |
 | 专注时长、快速专注、免打扰、提醒时间、每日统计 | src-tauri/src/store.rs |
@@ -45,6 +46,17 @@
 - 中文代码注释标注日期。修改后运行类型检查、前端测试、构建、Rust 测试及桌面验证。
 - 棘手 Bug 记录在 .knowledge/bug_index.md。
 - 系统键盘联动仅传递敲击事件，不采集或存储输入内容；权限未开启时仍能使用全部待办功能。
+
+## 2026-12-15 本轮产品与 UX 升级（v0.6 三边磁吸小图标、AI 生态扩展与温柔打断）
+- **屏幕三边磁吸收缩为极简小 Icon（腾讯电脑管家式）**：`desktop/window.rs` 扩展左 / 右 / 顶三边自动检测与对应边零跳位锚定，拓宽 `set_layout` 最小窗口尺寸；拖动小羊靠边后自动收缩为 `32px` 窄贴边半圆标签（展示迷你小羊 + 专注分钟 / AI 绿点 / `!` / `🌙`），彻底释放背后编辑区与滚动条，单击展开完整小羊（支持点收边箭头或离开 6.5s 自动回边），按住拖离边缘即刻还原。
+- **AI 副驾生态扩展与精准跳窗**：新增 **Cursor**（`~/.cursor/hooks.json` 无损挂载 `beforeSubmitPrompt`/`stop`）与 **OpenCode**（`~/.config/opencode/plugins/lamby-notify.js`）一键接入；`notify_script.py` 采集 `cwd` 并在 macOS 通过项目名窗口匹配实现 IDE/终端项目级精准跳窗；新增多 Agent「进行中」微看板（点击绿呼吸点展开 `LiveAgentsCard`，实时跳秒与一键跳窗）；新增可选零配置只读 Session mtime 兜底探测（`integrations/passive.rs`，不读正文）。
+- **菜单栏常驻精简态、温柔打断与可扩展生态**：macOS 顶部菜单栏可选显示极简实时状态（`18m` / `2⚡` / `!` / `🌙`）；`presence.rs` 补齐零权限前台应用名传感与「前台应用自动静默名单（`quietApps`）」；全屏休息遮罩同步订阅 `tick-state` 并新增「再专注 5 分钟」缓冲；`skins.rs` 支持 `.zip`/`.lambyskin` 一键导入与模板生成；本地 Socket 与 `single_instance` 支持 `--cmd` 与 `lamby://` 深链联动 Raycast/Shell。
+
+## 2026-12-14 本轮产品与工程升级（v0.5 点击穿透、AI 副驾闭环与低功耗重构）
+- **透明空白区动态点击穿透**：新增 `desktop/window.rs` + `desktop/watcher.rs` 光标命中检测与 `set_hit_regions` 桥接，收起态压缩小羊外围留白并对敲键盘羊透明四角内收热区，光标离开小羊/气泡实体区自动开启 `set_ignore_cursor_events(true)`，彻底消除小羊周围遮挡背后内容点击的问题。
+- **AI 副驾闭环**：Claude Code 补挂 `UserPromptSubmit` → `--status working` 实现完整三态；`notify_script.py` 自动推断来源终端/IDE（`appName`），非 Herdr 气泡点「去看看」可直接唤起对应窗口；自动记录并展示单次 Agent 耗时（`durationSecs`），多 Agent 并发完成增加 3 秒提示音防抖。
+- **护眼、周节律、自定义皮肤包与本机诊断**：新增可选 20-20-20 护眼微提醒（与喝水互斥防堆叠、共享免打扰与离开顺延）、今日回顾近 7 天节律条与 Markdown 周报复制、`<app_data_dir>/skins/<slug>/` 本地自定义皮肤包、小羊悬停一句话状态摘要与设置页折叠式本机只读诊断面板；Windows 补齐锁屏与全屏防息屏检测。
+- **高频轻量 `tick-state` 与大文件模块化拆分**：后台计时与传感变化改推 ~300B 的 `tick-state`（闲置线程自动降频至 2s、`fit_window` 改为缩放事件驱动、`notice` 30 天自动清理）；完成 `store/*`、`integrations/*`、`desktop/*`、`components/settings/*` 拆分与 `styles.css` 历史原型死样式清理。
 
 ## 2026-12-07 本轮产品与 UX 升级（v0.4 无感体验）
 - **自动会议 / 投屏免打扰（零录音权限）**：新增 `src-tauri/src/presence.rs` 系统无感传感单一入口，macOS 通过 CoreAudio 只读硬件状态查询麦克风占用与全屏独占演示，Windows 通过 `SHQueryUserNotificationState` 感知演示/全屏态，自动静默喝水弹窗、提示音与专注结束强制遮罩/锁屏，结束后自动恢复。

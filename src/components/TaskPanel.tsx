@@ -8,10 +8,10 @@ import { tr } from '../lib/i18n';
 import { RoutineDayEditor } from './RoutinePanel';
 import { TaskEditor } from './TaskEditor';
 
-export function TaskPanel({ snapshot: s, send, busy, onFocus, view, onViewChange: setView }: { snapshot: Snapshot; send: Send; busy: boolean; onFocus: () => void; view: View; onViewChange: (view: View) => void }) {
+export function TaskPanel({ snapshot: s, todayAiDoneCount = 0, send, busy, onFocus, view, onViewChange: setView }: { snapshot: Snapshot; todayAiDoneCount?: number; send: Send; busy: boolean; onFocus: () => void; view: View; onViewChange: (view: View) => void }) {
   const [text, setText] = useState('');
   const [editing, setEditing] = useState<Task | 'new' | 'anniversary' | null>(null);
-  const [copied, setCopied] = useState(false);
+  const [copied, setCopied] = useState<'daily' | 'weekly' | null>(null);
   const lang: Language = s.settings.language ?? 'zh';
   const taskMap = new Map(s.tasks.map(t => [t.id, t]));
   const tasks = s.views[view].map(id => taskMap.get(id)).filter((t): t is Task => !!t);
@@ -56,13 +56,47 @@ export function TaskPanel({ snapshot: s, send, busy, onFocus, view, onViewChange
           `· 专注时长：${duration(s.stats.focusSeconds)}`,
           `· 喝水打卡：${s.stats.waterCount} 次`,
         ];
+    if (todayAiDoneCount > 0) {
+      lines.push(lang === 'en' ? `· AI Tasks Completed: ${todayAiDoneCount}` : `· 今日 AI 协助完成：${todayAiDoneCount} 项`);
+    }
     if (s.dailyNote.trim()) {
       lines.push(`${tr(lang, '· 今日小记：', '· Note: ')}${s.dailyNote.trim()}`);
     }
     try {
       await navigator.clipboard?.writeText(lines.join('\n'));
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1800);
+      setCopied('daily');
+      setTimeout(() => setCopied(null), 1800);
+    } catch {
+      // 忽略受限环境剪贴板权限错误
+    }
+  }
+
+  // 2026-12-14：一键生成并复制近 7 天 Markdown 周报。
+  async function copyWeeklyMarkdown() {
+    const week = s.weeklyStats ?? [];
+    const totalTasks = week.reduce((sum, d) => sum + d.completedTasks, 0);
+    const totalFocus = week.reduce((sum, d) => sum + d.focusSeconds, 0);
+    const totalWater = week.reduce((sum, d) => sum + d.waterCount, 0);
+    const header = lang === 'en'
+      ? [
+          `## Lamby Weekly Rhythm (${week[0]?.date ?? s.today} ~ ${s.today})`,
+          `- Total Focus: **${duration(totalFocus)}** · Tasks Done: **${totalTasks}** · Water: **${totalWater}**`,
+          '',
+          '| Date | Focus | Done | Water |',
+          '| --- | ---: | ---: | ---: |',
+        ]
+      : [
+          `## 🐑 羊小隅 · 近 7 天节律周报（${week[0]?.date ?? s.today} ~ ${s.today}）`,
+          `- 累计专注：**${duration(totalFocus)}** · 完成待办：**${totalTasks} 件** · 喝水打卡：**${totalWater} 次**`,
+          '',
+          '| 日期 | 专注 | 完成 | 喝水 |',
+          '| --- | ---: | ---: | ---: |',
+        ];
+    const rows = week.map(d => `| ${d.date} | ${duration(d.focusSeconds)} | ${d.completedTasks} | ${d.waterCount} |`);
+    try {
+      await navigator.clipboard?.writeText([...header, ...rows].join('\n'));
+      setCopied('weekly');
+      setTimeout(() => setCopied(null), 1800);
     } catch {
       // 忽略受限环境剪贴板权限错误
     }
@@ -90,7 +124,45 @@ export function TaskPanel({ snapshot: s, send, busy, onFocus, view, onViewChange
       </div>
     </form>}
     <div className="panel-body">
-      {view === 'done' && <div className="review-card"><div className="review-stats"><div><div className="stat-val">{s.stats.completedTasks}</div><div className="stat-lbl">{tr(lang, '今日完成', 'Done today')}</div></div><div><div className="stat-val">{duration(s.stats.focusSeconds)}</div><div className="stat-lbl">{tr(lang, '今日专注', 'Focused')}</div></div><div><div className="stat-val">{s.stats.waterCount}</div><div className="stat-lbl">{tr(lang, '喝水次数', 'Water')}</div></div></div><textarea key={s.today} aria-label={tr(lang, '今日小记', 'Daily note')} className="daily-note-input" placeholder={tr(lang, '今日小记：写一句想留下的话…', 'Daily note: jot down a quick thought…')} maxLength={5000} rows={2} defaultValue={s.dailyNote} onBlur={e => { if (e.target.value !== s.dailyNote) void send({ op: 'save_note', text: e.target.value }); }} /><div className="review-actions"><button type="button" className="text-button" onClick={() => void copyDailySummary()}>{copied ? tr(lang, '已复制今日小结 ✓', 'Summary copied ✓') : tr(lang, '复制今日小结', 'Copy summary')}</button></div></div>}
+      {view === 'done' && (
+        <div className="review-card">
+          <div className="review-stats">
+            <div><div className="stat-val">{s.stats.completedTasks}</div><div className="stat-lbl">{tr(lang, '今日完成', 'Done today')}</div></div>
+            <div><div className="stat-val">{duration(s.stats.focusSeconds)}</div><div className="stat-lbl">{tr(lang, '今日专注', 'Focused')}</div></div>
+            <div><div className="stat-val">{s.stats.waterCount}</div><div className="stat-lbl">{tr(lang, '喝水次数', 'Water')}</div></div>
+          </div>
+          {s.weeklyStats && s.weeklyStats.length > 0 && (() => {
+            const maxFocus = Math.max(600, ...s.weeklyStats.map(d => d.focusSeconds));
+            return (
+              <div className="weekly-rhythm" aria-label={tr(lang, '近 7 天专注节律', '7-day focus rhythm')}>
+                <div className="weekly-bars">
+                  {s.weeklyStats.map(d => {
+                    const pct = d.focusSeconds > 0 ? Math.max(14, Math.round((d.focusSeconds / maxFocus) * 100)) : 6;
+                    const active = d.focusSeconds > 0 || d.completedTasks > 0;
+                    const tip = lang === 'en'
+                      ? `${d.date}: Focus ${duration(d.focusSeconds)}, Done ${d.completedTasks}, Water ${d.waterCount}`
+                      : `${d.date}：专注 ${duration(d.focusSeconds)} · 完成 ${d.completedTasks} · 喝水 ${d.waterCount}`;
+                    return (
+                      <div className="weekly-col" key={d.date} title={tip}>
+                        <div className="weekly-track">
+                          <span className={`weekly-fill ${active ? 'active' : ''} ${d.date === s.today ? 'today' : ''}`} style={{ height: `${pct}%` }} />
+                        </div>
+                        <span className={`weekly-day ${d.date === s.today ? 'today' : ''}`}>{d.date.slice(8)}</span>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            );
+          })()}
+          <textarea key={s.today} aria-label={tr(lang, '今日小记', 'Daily note')} className="daily-note-input" placeholder={tr(lang, '今日小记：写一句想留下的话…', 'Daily note: jot down a quick thought…')} maxLength={5000} rows={2} defaultValue={s.dailyNote} onBlur={e => { if (e.target.value !== s.dailyNote) void send({ op: 'save_note', text: e.target.value }); }} />
+          <div className="review-actions">
+            {todayAiDoneCount > 0 && <span className="review-ai-pill">{tr(lang, `AI 完成 ${todayAiDoneCount} 项`, `${todayAiDoneCount} AI done`)}</span>}
+            <button type="button" className="text-button" onClick={() => void copyWeeklyMarkdown()}>{copied === 'weekly' ? tr(lang, '已复制周报 ✓', 'Weekly copied ✓') : tr(lang, '复制周报', 'Weekly MD')}</button>
+            <button type="button" className="text-button" onClick={() => void copyDailySummary()}>{copied === 'daily' ? tr(lang, '已复制今日小结 ✓', 'Summary copied ✓') : tr(lang, '复制今日小结', 'Copy summary')}</button>
+          </div>
+        </div>
+      )}
       {view === 'today' && s.settings.showAnniversaries && nearestUpcoming && <button type="button" className="upcoming-shortcut-banner" onClick={() => setView('upcoming')}>
         <span className="upcoming-shortcut-text">
           {lang === 'en'

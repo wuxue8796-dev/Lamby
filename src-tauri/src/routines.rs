@@ -263,13 +263,14 @@ pub fn skipped(c: &Connection, rid: &str, date: &str) -> Result<bool> {
 pub fn minutes(c: &Connection, rid: &str, date: &str) -> Result<Option<i64>> {
     Ok(f::get::<Plan>(c, "routine", rid)?.and_then(|p| version(&p, date).map(|d| d.focus_minutes)))
 }
-pub fn reminders(c: &Connection, now: DateTime<Local>) -> Result<Vec<Reminder>> {
-    let s = snapshot(c, now)?;
+// 2026-12-14：从已有固定计划快照直接计算今日待提醒项，避免 snapshot() 内重复查询数据库。
+pub fn reminders_from_snapshot(s: &Snapshot, now: DateTime<Local>) -> Result<Vec<Reminder>> {
+    let today_str = now.date_naive().to_string();
     let mut out = vec![];
     for d in s
         .days
         .iter()
-        .filter(|d| d.date == now.date_naive().to_string() && d.status == "pending")
+        .filter(|d| d.date == today_str && d.status == "pending")
     {
         let Some(p) = s.plans.iter().find(|p| p.id == d.rule_id) else {
             continue;
@@ -281,6 +282,58 @@ pub fn reminders(c: &Connection, now: DateTime<Local>) -> Result<Vec<Reminder>> 
                 kind: "routine".into(),
                 id: format!("routine:{}:{}", d.rule_id, d.date),
                 title: d.title.clone(),
+                next_at: now,
+            });
+        }
+    }
+    Ok(out)
+}
+// 2026-12-14：独立提醒检查仅查询当日计划实例，避免扫描 21 天历史记录。
+pub fn reminders(c: &Connection, now: DateTime<Local>) -> Result<Vec<Reminder>> {
+    let today = now.date_naive();
+    let ds = today.to_string();
+    let mut out = vec![];
+    for p in legacy(c)? {
+        let Some(d) = version(&p, &ds) else {
+            continue;
+        };
+        if !matches(d, today) {
+            continue;
+        }
+        let current_remind = p
+            .versions
+            .iter()
+            .max_by_key(|v| &v.from)
+            .is_some_and(|v| v.draft.remind);
+        if !current_remind {
+            continue;
+        }
+        let task: Option<(Option<String>, String)> = db(c
+            .query_row(
+                "SELECT completed_at, title FROM tasks WHERE rule_id=?1 AND planned_date=?2",
+                params![p.id, ds],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional())?;
+        if task.as_ref().is_some_and(|t| t.0.is_some()) {
+            continue;
+        }
+        let override_ = day(c, &p.id, &ds)?;
+        if override_.as_ref().is_some_and(|x| x.status == "skipped") {
+            continue;
+        }
+        let time_str = override_
+            .as_ref()
+            .map(|x| x.time.as_str())
+            .unwrap_or(d.time.as_str());
+        let time = NaiveTime::parse_from_str(time_str, "%H:%M").map_err(|_| "计划时间无效")?;
+        let delta = now.time() - time;
+        if (0..=7200).contains(&delta.num_seconds()) {
+            let title = task.map(|t| t.1).unwrap_or_else(|| d.title.clone());
+            out.push(Reminder {
+                kind: "routine".into(),
+                id: format!("routine:{}:{ds}", p.id),
+                title,
                 next_at: now,
             });
         }

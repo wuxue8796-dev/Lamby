@@ -18,4 +18,6 @@ CREATE TABLE IF NOT EXISTS notes (date TEXT PRIMARY KEY, text TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS state (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS tasks_date ON tasks(planned_date, archived);
 CREATE INDEX IF NOT EXISTS sessions_date ON sessions(recorded_date);
+-- 2026-12-14：补充 sessions(task_id, kind) 索引，加速 tasks() 聚合统计。
+CREATE INDEX IF NOT EXISTS sessions_task_id ON sessions(task_id, kind);
 PRAGMA user_version = 1;
